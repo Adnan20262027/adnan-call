@@ -1,0 +1,6 @@
+{
+  "name": "PhantomBrain Core Architecture",
+  "description": "PHANTOMBRAIN cognitive architecture verification, module manifest, and central path console.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

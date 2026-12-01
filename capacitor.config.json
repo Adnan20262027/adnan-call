@@ -1,0 +1,9 @@
+{
+  "appId": "com.adnancall.app",
+  "appName": "Adnan Call",
+  "webDir": "dist",
+  "android": {
+    "allowMixedContent": false,
+    "backgroundColor": "#0B2C78"
+  }
+}

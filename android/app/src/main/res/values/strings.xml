@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">Adnan Call</string>
+    <string name="title_activity_main">Adnan Call</string>
+    <string name="package_name">com.adnancall.app</string>
+    <string name="custom_url_scheme">com.adnancall.app</string>
+</resources>
