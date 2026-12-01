@@ -1,9 +1,11 @@
-import React, { useMemo, useState } from 'react';
-import { Phone, Plus, Search, Star, X } from 'lucide-react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { ArrowRight, Phone, Plus, Search, Star, X } from 'lucide-react';
 import { ContactRecord } from '../../types/contacts';
 import { sortContacts } from '../contacts/contactService';
 import { runPrecisionSearch } from '../search/searchService';
 import { ContactAvatar } from './ContactAvatar';
+import { MoreOverflowMenu, OverflowMenuItem } from './MoreOverflowMenu';
+import { SwipeableContactRow } from './SwipeableContactRow';
 
 interface FavoritesScreenProps {
   contacts: ContactRecord[];
@@ -18,8 +20,16 @@ export const FavoritesScreen: React.FC<FavoritesScreenProps> = ({
   onSelectContactForEdit,
   onLogCall,
 }) => {
+  const [searchActive, setSearchActive] = useState(false);
   const [query, setQuery] = useState('');
   const [showAddPicker, setShowAddPicker] = useState(false);
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    if (searchActive) {
+      window.setTimeout(() => searchInputRef.current?.focus(), 20);
+    }
+  }, [searchActive]);
 
   const favorites = useMemo(() => {
     const onlyFavs = contacts.filter((c) => Boolean(c.favorite));
@@ -37,155 +47,198 @@ export const FavoritesScreen: React.FC<FavoritesScreenProps> = ({
     return sortContacts(others, 'alpha_asc');
   }, [contacts, query]);
 
+  const overflowItems = useMemo<OverflowMenuItem[]>(() => {
+    return [
+      {
+        id: 'toggle_picker',
+        label: showAddPicker ? 'إخفاء قائمة الاختيار' : 'اختيار جهات لإضافتها للمفضلة',
+        icon: <Star className="w-4 h-4 text-amber-500" />,
+        onSelect: () => setShowAddPicker((prev) => !prev),
+      },
+    ];
+  }, [showAddPicker]);
+
   return (
-    <div className="space-y-4">
-      {/* Header Banner */}
-      <section className="bg-gradient-to-b from-[#0B2C78] to-[#1342AC] text-white rounded-3xl p-4 sm:p-5 space-y-4">
-        <div className="flex items-center justify-between gap-3">
-          <div className="flex items-center gap-2.5">
-            <div className="w-10 h-10 rounded-2xl bg-white/10 border border-white/20 flex items-center justify-center shrink-0">
-              <Star className="w-5 h-5 text-amber-300 fill-amber-300" />
-            </div>
-            <div>
-              <h1 className="text-base sm:text-lg font-bold tracking-tight">
-                المفضلة
-              </h1>
-              <p className="text-xs text-blue-100/90 tabular-nums">
-                {favorites.length} جهة اتصال مفضلة للوصول السريع
-              </p>
-            </div>
-          </div>
-
-          <button
-            type="button"
-            onClick={() => setShowAddPicker((prev) => !prev)}
-            className="min-h-[42px] inline-flex items-center gap-1.5 px-4 py-2 bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold rounded-xl transition-colors cursor-pointer whitespace-nowrap shrink-0"
-          >
-            <Plus className="w-4 h-4" />
-            <span>{showAddPicker ? 'إخفاء القائمة' : 'إضافة للمفضلة'}</span>
-          </button>
-        </div>
-
-        <div className="relative">
-          <Search className="w-4 h-4 text-slate-400 dark:text-slate-500 absolute right-4 top-1/2 -translate-y-1/2 pointer-events-none" />
-          <input
-            type="text"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            placeholder="البحث في المفضلة بالاسم أو الرقم..."
-            className="w-full min-h-[46px] pr-11 pl-11 py-2.5 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 rounded-2xl text-sm focus:outline-none focus:ring-2 focus:ring-amber-300"
-          />
-          {query && (
+    <div className="space-y-2">
+      {/* Clean Minimal Header */}
+      <header className="bg-white dark:bg-slate-950 border-b border-slate-200/80 dark:border-slate-800/80 rounded-2xl px-3 py-2">
+        {searchActive || query.trim().length > 0 ? (
+          <div className="flex items-center gap-2 min-h-[44px]">
             <button
               type="button"
-              onClick={() => setQuery('')}
-              className="absolute left-3 top-1/2 -translate-y-1/2 min-w-[36px] min-h-[36px] flex items-center justify-center text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer"
-              aria-label="مسح البحث"
+              onClick={() => {
+                setQuery('');
+                setSearchActive(false);
+              }}
+              aria-label="الرجوع"
+              className="w-10 h-10 rounded-full flex items-center justify-center text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 shrink-0 cursor-pointer"
             >
-              <X className="w-4 h-4" />
+              <ArrowRight className="w-5 h-5" />
             </button>
-          )}
-        </div>
-      </section>
 
-      {/* Favorites Grid */}
-      {favorites.length === 0 ? (
-        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl py-10 px-6 text-center space-y-3">
-          <Star className="w-8 h-8 text-amber-400 mx-auto" />
-          <div className="space-y-1">
-            <p className="text-sm font-bold text-slate-800 dark:text-slate-100">
-              {query.trim()
-                ? 'لا توجد نتائج مطابقة في المفضلة.'
-                : 'قائمة المفضلة فارغة حالياً'}
-            </p>
-            <p className="text-xs text-slate-500 dark:text-slate-400">
-              اضغط على &quot;إضافة للمفضلة&quot; لاختيار الأشخاص الأكثر تواصلاً.
-            </p>
-          </div>
-          {!showAddPicker && nonFavorites.length > 0 && (
-            <button
-              type="button"
-              onClick={() => setShowAddPicker(true)}
-              className="min-h-[40px] inline-flex items-center gap-1.5 px-4 py-2 bg-[#0B2C78] hover:bg-[#09235E] text-white text-xs font-semibold rounded-xl cursor-pointer"
-            >
-              <Plus className="w-4 h-4" />
-              <span>اختيار جهات للمفضلة</span>
-            </button>
-          )}
-        </div>
-      ) : (
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
-          {favorites.map((c) => (
-            <div
-              key={c.id}
-              className="bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 rounded-2xl px-4 py-3 flex items-start justify-between gap-3 hover:border-[#0B2C78]/30 dark:hover:border-blue-500/40 transition-colors"
-            >
+            <input
+              ref={searchInputRef}
+              type="text"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder={`بحث في ${favorites.length} مفضلة`}
+              className="flex-1 min-w-0 bg-transparent text-sm sm:text-base text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none"
+            />
+
+            {query && (
               <button
                 type="button"
-                onClick={() => onSelectContactForEdit(c.id)}
-                className="flex items-start gap-3 text-right min-w-0 flex-1 cursor-pointer"
+                onClick={() => setQuery('')}
+                aria-label="مسح البحث"
+                className="w-10 h-10 rounded-full flex items-center justify-center text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 shrink-0 cursor-pointer"
               >
-                <div className="pt-0.5 shrink-0">
-                  <ContactAvatar name={c.name} photoUrl={c.photoUrl} size="md" />
-                </div>
-                <div className="min-w-0 flex-1 space-y-1">
-                  <div className="text-sm font-bold text-slate-900 dark:text-slate-100 truncate">
-                    {c.name}
-                  </div>
-                  {c.phones.length > 0 ? (
-                    <div className="space-y-0.5">
-                      {c.phones.map((phone, idx) => (
-                        <div
-                          key={`${c.id}_fav_p_${idx}`}
-                          dir="ltr"
-                          className="font-mono text-xs text-slate-600 dark:text-slate-300 tabular-nums text-right truncate"
-                        >
-                          {phone}
-                        </div>
-                      ))}
-                    </div>
-                  ) : (
-                    <div className="text-xs text-slate-400 dark:text-slate-500">بدون رقم مسجل</div>
-                  )}
-                </div>
+                <X className="w-5 h-5" />
+              </button>
+            )}
+          </div>
+        ) : (
+          <div className="flex items-center justify-between gap-2 min-h-[44px]">
+            <div className="flex items-baseline gap-2 min-w-0 px-1">
+              <h1 className="text-lg font-bold tracking-tight text-slate-900 dark:text-white truncate">
+                المفضلة
+              </h1>
+              <span className="text-xs font-medium text-slate-400 dark:text-slate-500 tabular-nums shrink-0">
+                {favorites.length}
+              </span>
+            </div>
+
+            <div className="flex items-center gap-0.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => setSearchActive(true)}
+                aria-label="بحث في المفضلة"
+                title="بحث"
+                className="w-10 h-10 rounded-full flex items-center justify-center text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+              >
+                <Search className="w-5 h-5" />
               </button>
 
-              <div className="flex items-center gap-1 shrink-0">
-                {c.phones.length > 0 && (
-                  <div className="flex flex-col items-center gap-1">
-                    {c.phones.map((phone, idx) => (
-                      <a
-                        key={`${c.id}_fav_call_${idx}`}
-                        href={`tel:${phone}`}
-                        onClick={() => onLogCall?.(phone)}
-                        title={`اتصال بـ ${c.name} (${phone})`}
-                        className="min-w-[38px] min-h-[38px] flex items-center justify-center rounded-xl text-emerald-600 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-950/60 transition-colors"
-                      >
-                        <Phone className="w-4 h-4" />
-                      </a>
-                    ))}
-                  </div>
-                )}
+              <button
+                type="button"
+                onClick={() => setShowAddPicker((prev) => !prev)}
+                aria-label="إضافة للمفضلة"
+                title={showAddPicker ? 'إخفاء القائمة' : 'إضافة للمفضلة'}
+                className={`w-10 h-10 rounded-full flex items-center justify-center transition-colors cursor-pointer ${
+                  showAddPicker
+                    ? 'bg-amber-100 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300'
+                    : 'text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
+                }`}
+              >
+                <Plus className="w-5 h-5" />
+              </button>
 
-                <button
-                  type="button"
-                  onClick={() => onToggleFavorite(c.id)}
-                  title="إزالة من المفضلة"
-                  aria-label={`إزالة ${c.name} من المفضلة`}
-                  className="min-w-[38px] min-h-[38px] flex items-center justify-center rounded-xl text-amber-500 dark:text-amber-400 hover:bg-amber-50 dark:hover:bg-amber-950/50 transition-colors cursor-pointer"
-                >
-                  <Star className="w-4 h-4 fill-amber-400" />
-                </button>
-              </div>
+              <MoreOverflowMenu items={overflowItems} />
             </div>
-          ))}
-        </div>
-      )}
+          </div>
+        )}
+      </header>
+
+      {/* Favorites Flat List */}
+      <div className="bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-2xl overflow-hidden">
+        {favorites.length === 0 ? (
+          <div className="py-12 px-6 text-center space-y-3">
+            <Star className="w-8 h-8 text-amber-400 mx-auto" />
+            <div className="space-y-1">
+              <p className="text-sm font-bold text-slate-800 dark:text-slate-100">
+                {query.trim()
+                  ? 'لا توجد نتائج مطابقة في المفضلة.'
+                  : 'قائمة المفضلة فارغة حالياً'}
+              </p>
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                اضغط على (+) بالأعلى لاختيار الأشخاص الأكثر تواصلاً.
+              </p>
+            </div>
+            {!showAddPicker && nonFavorites.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setShowAddPicker(true)}
+                className="min-h-[40px] inline-flex items-center gap-1.5 px-4 py-2 bg-[#0B2C78] hover:bg-[#09235E] text-white text-xs font-semibold rounded-xl cursor-pointer"
+              >
+                <Plus className="w-4 h-4" />
+                <span>اختيار جهات للمفضلة</span>
+              </button>
+            )}
+          </div>
+        ) : (
+          <div className="divide-y divide-slate-100 dark:divide-slate-800/80">
+            {favorites.map((c) => {
+              const primaryPhone = c.phones[0] ?? '';
+              return (
+                <SwipeableContactRow
+                  key={c.id}
+                  phoneNumber={primaryPhone || undefined}
+                  contactName={c.name}
+                  onSwipeCall={(phone) => onLogCall?.(phone)}
+                >
+                  <div
+                    className="px-3.5 py-2.5 flex items-center justify-between gap-2.5 hover:bg-slate-50/80 dark:hover:bg-slate-800/50 transition-colors"
+                  >
+                    <button
+                      type="button"
+                      onClick={() => onSelectContactForEdit(c.id)}
+                      className="flex items-center gap-3 text-right min-w-0 flex-1 cursor-pointer"
+                    >
+                      <ContactAvatar name={c.name} photoUrl={c.photoUrl} size="md" />
+                      <div className="min-w-0 flex-1 space-y-0.5">
+                        <div className="text-sm font-semibold text-slate-900 dark:text-slate-100 truncate">
+                          {c.name}
+                        </div>
+                        {primaryPhone ? (
+                          <div
+                            dir="ltr"
+                            className="font-mono text-xs text-slate-500 dark:text-slate-400 tabular-nums text-right truncate"
+                          >
+                            {primaryPhone}
+                            {c.phones.length > 1 ? ` (+${c.phones.length - 1})` : ''}
+                          </div>
+                        ) : (
+                          <div className="text-xs text-slate-400 dark:text-slate-500">
+                            بدون رقم مسجل
+                          </div>
+                        )}
+                      </div>
+                    </button>
+
+                    <div className="flex items-center gap-0.5 shrink-0">
+                      {primaryPhone && (
+                        <a
+                          href={`tel:${primaryPhone}`}
+                          onClick={() => onLogCall?.(primaryPhone)}
+                          title={`اتصال بـ ${c.name}`}
+                          aria-label={`اتصال بـ ${c.name}`}
+                          className="w-10 h-10 flex items-center justify-center rounded-full text-emerald-600 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-950/60 transition-colors"
+                        >
+                          <Phone className="w-4 h-4" />
+                        </a>
+                      )}
+
+                      <button
+                        type="button"
+                        onClick={() => onToggleFavorite(c.id)}
+                        title="إزالة من المفضلة"
+                        aria-label={`إزالة ${c.name} من المفضلة`}
+                        className="w-10 h-10 flex items-center justify-center rounded-full text-amber-500 dark:text-amber-400 hover:bg-amber-50 dark:hover:bg-amber-950/50 transition-colors cursor-pointer"
+                      >
+                        <Star className="w-4 h-4 fill-amber-400" />
+                      </button>
+                    </div>
+                  </div>
+                </SwipeableContactRow>
+              );
+            })}
+          </div>
+        )}
+      </div>
 
       {/* Quick Picker to Add Other Contacts into Favorites */}
       {showAddPicker && nonFavorites.length > 0 && (
-        <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 space-y-3">
-          <div className="flex items-center justify-between">
+        <section className="bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-2xl overflow-hidden">
+          <div className="px-3.5 py-2.5 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between bg-slate-50/70 dark:bg-slate-900">
             <h2 className="text-xs font-bold text-[#0B2C78] dark:text-blue-300">
               إضافة من قائمة الأسماء إلى المفضلة
             </h2>
@@ -194,13 +247,13 @@ export const FavoritesScreen: React.FC<FavoritesScreenProps> = ({
             </span>
           </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+          <div className="divide-y divide-slate-100 dark:divide-slate-800/80 max-h-80 overflow-y-auto">
             {nonFavorites.slice(0, 40).map((c) => (
               <button
                 key={`pick_${c.id}`}
                 type="button"
                 onClick={() => onToggleFavorite(c.id)}
-                className="min-h-[48px] px-3 py-2 bg-slate-50 dark:bg-slate-800/80 hover:bg-amber-50/60 dark:hover:bg-amber-950/40 border border-slate-200 dark:border-slate-700 rounded-xl flex items-center justify-between gap-2.5 text-right transition-colors cursor-pointer"
+                className="w-full min-h-[48px] px-3.5 py-2 hover:bg-amber-50/50 dark:hover:bg-amber-950/30 flex items-center justify-between gap-2.5 text-right transition-colors cursor-pointer"
               >
                 <div className="flex items-center gap-2.5 min-w-0">
                   <ContactAvatar name={c.name} photoUrl={c.photoUrl} size="sm" />

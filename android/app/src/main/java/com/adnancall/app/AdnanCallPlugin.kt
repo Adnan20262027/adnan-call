@@ -5,6 +5,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
+import android.provider.Settings
 import androidx.core.content.ContextCompat
 import com.getcapacitor.JSArray
 import com.getcapacitor.JSObject
@@ -260,6 +261,46 @@ class AdnanCallPlugin : Plugin() {
                 jsArr.put(JSObject(raw.getJSONObject(i).toString()))
             }
             call.resolve(JSObject().put("contacts", jsArr))
+        }
+    }
+
+    @PluginMethod
+    fun getInstalledContactsApps(call: PluginCall) {
+        worker.execute {
+            val raw = AdnanCallVaultStore.scanInstalledContactsApps(context)
+            val jsArr = JSArray()
+            for (i in 0 until raw.length()) {
+                jsArr.put(JSObject(raw.getJSONObject(i).toString()))
+            }
+            call.resolve(JSObject().put("apps", jsArr))
+        }
+    }
+
+    @PluginMethod
+    fun openAppPermissionSettings(call: PluginCall) {
+        val packageId = call.getString("packageId")?.trim().orEmpty()
+        try {
+            val intent = if (packageId.isNotEmpty()) {
+                Intent(
+                    Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                    Uri.fromParts("package", packageId, null)
+                )
+            } else {
+                Intent(Settings.ACTION_MANAGE_APPLICATIONS_SETTINGS)
+            }
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            context.startActivity(intent)
+            call.resolve(JSObject().put("ok", true))
+        } catch (_: Exception) {
+            try {
+                val fallback = Intent(Settings.ACTION_MANAGE_APPLICATIONS_SETTINGS).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                context.startActivity(fallback)
+                call.resolve(JSObject().put("ok", true))
+            } catch (_: Exception) {
+                call.resolve(JSObject().put("ok", false))
+            }
         }
     }
 }

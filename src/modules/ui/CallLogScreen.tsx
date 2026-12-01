@@ -1,5 +1,6 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ArrowRight,
   Clock,
   Phone,
   PhoneIncoming,
@@ -21,6 +22,8 @@ import {
   normalizeText,
 } from '../../utils/arabicNormalize';
 import { ContactAvatar } from './ContactAvatar';
+import { MoreOverflowMenu, OverflowMenuItem } from './MoreOverflowMenu';
+import { SwipeableContactRow } from './SwipeableContactRow';
 
 interface CallLogScreenProps {
   callLogs: CallLogEntry[];
@@ -60,10 +63,12 @@ function formatCallTimestamp(iso: string): string {
   });
   if (dayDiff === 0) return `اليوم · ${timeStr}`;
   if (dayDiff === 1) return `أمس · ${timeStr}`;
-  return date.toLocaleDateString('ar-SA', {
-    month: 'short',
-    day: 'numeric',
-  }) + ` · ${timeStr}`;
+  return (
+    date.toLocaleDateString('ar-SA', {
+      month: 'short',
+      day: 'numeric',
+    }) + ` · ${timeStr}`
+  );
 }
 
 export const CallLogScreen: React.FC<CallLogScreenProps> = ({
@@ -76,10 +81,17 @@ export const CallLogScreen: React.FC<CallLogScreenProps> = ({
   onSaveNewNumber,
 }) => {
   const [filter, setFilter] = useState<DirectionFilter>('all');
+  const [searchActive, setSearchActive] = useState(false);
   const [query, setQuery] = useState('');
   const [confirmClearOpen, setConfirmClearOpen] = useState(false);
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
 
-  // Pre-match call logs against saved contacts
+  useEffect(() => {
+    if (searchActive) {
+      window.setTimeout(() => searchInputRef.current?.focus(), 20);
+    }
+  }, [searchActive]);
+
   const enrichedLogs = useMemo(() => {
     return callLogs.map((entry) => {
       const matchedContact =
@@ -134,59 +146,84 @@ export const CallLogScreen: React.FC<CallLogScreenProps> = ({
     { id: 'incoming', label: 'واردة', count: counts.incoming },
   ];
 
+  const overflowItems = useMemo<OverflowMenuItem[]>(() => {
+    return [
+      {
+        id: 'clear_logs',
+        label: 'مسح سجل المكالمات بالكامل',
+        icon: <Trash2 className="w-4 h-4 text-red-600 dark:text-red-400" />,
+        danger: true,
+        disabled: callLogs.length === 0,
+        onSelect: () => setConfirmClearOpen(true),
+      },
+    ];
+  }, [callLogs.length]);
+
   return (
-    <div className="space-y-4">
-      {/* Header Banner */}
-      <section className="bg-gradient-to-b from-[#0B2C78] to-[#1342AC] text-white rounded-3xl p-4 sm:p-5 space-y-4">
-        <div className="flex items-center justify-between gap-3">
-          <div className="flex items-center gap-2.5">
-            <div className="w-10 h-10 rounded-2xl bg-white/10 border border-white/20 flex items-center justify-center shrink-0">
-              <Clock className="w-5 h-5 text-emerald-300" />
-            </div>
-            <div>
-              <h1 className="text-base sm:text-lg font-bold tracking-tight">
+    <div className="space-y-2">
+      {/* Clean Minimal Header */}
+      <header className="bg-white dark:bg-slate-950 border-b border-slate-200/80 dark:border-slate-800/80 rounded-2xl px-3 py-2">
+        {searchActive || query.trim().length > 0 ? (
+          <div className="flex items-center gap-2 min-h-[44px]">
+            <button
+              type="button"
+              onClick={() => {
+                setQuery('');
+                setSearchActive(false);
+              }}
+              aria-label="الرجوع"
+              className="w-10 h-10 rounded-full flex items-center justify-center text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 shrink-0 cursor-pointer"
+            >
+              <ArrowRight className="w-5 h-5" />
+            </button>
+
+            <input
+              ref={searchInputRef}
+              type="text"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder={`بحث في ${counts.all} مكالمة`}
+              className="flex-1 min-w-0 bg-transparent text-sm sm:text-base text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none"
+            />
+
+            {query && (
+              <button
+                type="button"
+                onClick={() => setQuery('')}
+                aria-label="مسح البحث"
+                className="w-10 h-10 rounded-full flex items-center justify-center text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 shrink-0 cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            )}
+          </div>
+        ) : (
+          <div className="flex items-center justify-between gap-2 min-h-[44px]">
+            <div className="flex items-baseline gap-2 min-w-0 px-1">
+              <h1 className="text-lg font-bold tracking-tight text-slate-900 dark:text-white truncate">
                 سجل المكالمات
               </h1>
-              <p className="text-xs text-blue-100/90 tabular-nums">
-                {counts.all} مكالمة مسجلة · {counts.missed} مكالمات فائتة
-              </p>
+              <span className="text-xs font-medium text-slate-400 dark:text-slate-500 tabular-nums shrink-0">
+                {counts.all}
+              </span>
+            </div>
+
+            <div className="flex items-center gap-0.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => setSearchActive(true)}
+                aria-label="بحث في السجل"
+                title="بحث"
+                className="w-10 h-10 rounded-full flex items-center justify-center text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+              >
+                <Search className="w-5 h-5" />
+              </button>
+
+              <MoreOverflowMenu items={overflowItems} />
             </div>
           </div>
-
-          {callLogs.length > 0 && (
-            <button
-              type="button"
-              onClick={() => setConfirmClearOpen((prev) => !prev)}
-              className="min-h-[40px] inline-flex items-center gap-1.5 px-3.5 py-2 bg-white/12 hover:bg-white/20 border border-white/20 text-white text-xs font-semibold rounded-xl transition-colors cursor-pointer whitespace-nowrap shrink-0"
-            >
-              <Trash2 className="w-3.5 h-3.5" />
-              <span>مسح السجل</span>
-            </button>
-          )}
-        </div>
-
-        {/* Search Input */}
-        <div className="relative">
-          <Search className="w-4 h-4 text-slate-400 dark:text-slate-500 absolute right-4 top-1/2 -translate-y-1/2 pointer-events-none" />
-          <input
-            type="text"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            placeholder="البحث في سجل المكالمات بالاسم أو الرقم..."
-            className="w-full min-h-[46px] pr-11 pl-11 py-2.5 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 rounded-2xl text-sm focus:outline-none focus:ring-2 focus:ring-emerald-400"
-          />
-          {query && (
-            <button
-              type="button"
-              onClick={() => setQuery('')}
-              className="absolute left-3 top-1/2 -translate-y-1/2 min-w-[36px] min-h-[36px] flex items-center justify-center text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer"
-              aria-label="مسح البحث"
-            >
-              <X className="w-4 h-4" />
-            </button>
-          )}
-        </div>
-      </section>
+        )}
+      </header>
 
       {/* Inline Clear Confirmation */}
       {confirmClearOpen && (
@@ -201,14 +238,14 @@ export const CallLogScreen: React.FC<CallLogScreenProps> = ({
                 onClearAllLogs();
                 setConfirmClearOpen(false);
               }}
-              className="min-h-[38px] px-3.5 py-1.5 bg-red-700 hover:bg-red-800 text-white text-xs font-semibold rounded-xl cursor-pointer"
+              className="min-h-[36px] px-3.5 py-1.5 bg-red-700 hover:bg-red-800 text-white text-xs font-semibold rounded-xl cursor-pointer"
             >
               تأكيد المسح
             </button>
             <button
               type="button"
               onClick={() => setConfirmClearOpen(false)}
-              className="min-h-[38px] px-3.5 py-1.5 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 text-xs font-semibold rounded-xl cursor-pointer"
+              className="min-h-[36px] px-3.5 py-1.5 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 text-xs font-semibold rounded-xl cursor-pointer"
             >
               إلغاء
             </button>
@@ -216,173 +253,175 @@ export const CallLogScreen: React.FC<CallLogScreenProps> = ({
         </div>
       )}
 
-      {/* Segmented Direction Filter Bar */}
-      <div
-        role="tablist"
-        aria-label="تصفية سجل المكالمات"
-        className="grid grid-cols-4 gap-1.5 p-1.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl"
-      >
-        {filterTabs.map((tab) => {
-          const active = filter === tab.id;
-          return (
-            <button
-              key={tab.id}
-              type="button"
-              role="tab"
-              aria-selected={active}
-              onClick={() => setFilter(tab.id)}
-              className={`min-h-[40px] px-2 py-1.5 rounded-xl text-xs font-bold transition-colors flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap ${
-                active
-                  ? 'bg-[#0B2C78] text-white'
-                  : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
-              }`}
-            >
-              <span>{tab.label}</span>
-              <span
-                className={`text-[11px] tabular-nums ${
-                  active ? 'text-blue-100' : 'text-slate-400 dark:text-slate-500'
+      {/* Clean Underline Tabs + Flat Hairline List */}
+      <div className="bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-2xl overflow-hidden">
+        <div
+          role="tablist"
+          aria-label="تصفية سجل المكالمات"
+          className="grid grid-cols-4 border-b border-slate-100 dark:border-slate-800"
+        >
+          {filterTabs.map((tab) => {
+            const active = filter === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                onClick={() => setFilter(tab.id)}
+                className={`min-h-[42px] px-2 py-2 text-xs font-bold transition-colors flex items-center justify-center gap-1 border-b-2 cursor-pointer whitespace-nowrap ${
+                  active
+                    ? 'border-[#0B2C78] dark:border-blue-400 text-[#0B2C78] dark:text-blue-300'
+                    : 'border-transparent text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
                 }`}
               >
-                ({tab.count})
-              </span>
-            </button>
-          );
-        })}
-      </div>
-
-      {/* Call Log Entries */}
-      {filteredLogs.length === 0 ? (
-        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl py-12 px-6 text-center space-y-2">
-          <Clock className="w-8 h-8 text-slate-400 dark:text-slate-500 mx-auto" />
-          <p className="text-sm font-bold text-slate-700 dark:text-slate-200">
-            لا توجد مكالمات مطابقة
-          </p>
-          <p className="text-xs text-slate-500 dark:text-slate-400">
-            ستظهر هنا جميع المكالمات الصادرة والواردة والفائتة تلقائياً.
-          </p>
+                <span>{tab.label}</span>
+                <span className="text-[11px] opacity-75 tabular-nums">({tab.count})</span>
+              </button>
+            );
+          })}
         </div>
-      ) : (
-        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl divide-y divide-slate-100 dark:divide-slate-800 overflow-hidden">
-          {filteredLogs.map(({ entry, matchedContact }) => {
-            const isMissed = entry.direction === 'missed';
-            const isOutgoing = entry.direction === 'outgoing';
-            const directionLabel = isMissed
-              ? 'مكالمة فائتة'
-              : isOutgoing
-              ? 'مكالمة صادرة'
-              : 'مكالمة واردة';
 
-            return (
-              <div
-                key={entry.id}
-                className="px-4 py-3 flex items-center justify-between gap-3 hover:bg-slate-50/70 dark:hover:bg-slate-800/50 transition-colors"
-              >
-                <button
-                  type="button"
-                  onClick={() => {
-                    if (matchedContact) {
-                      onSelectContactForEdit(matchedContact.id);
-                    } else {
-                      onSaveNewNumber(entry.phoneNumber);
-                    }
-                  }}
-                  className="flex items-center gap-3 text-right min-w-0 flex-1 cursor-pointer"
+        {filteredLogs.length === 0 ? (
+          <div className="py-12 px-6 text-center space-y-2">
+            <Clock className="w-8 h-8 text-slate-400 dark:text-slate-500 mx-auto" />
+            <p className="text-sm font-bold text-slate-700 dark:text-slate-200">
+              لا توجد مكالمات مطابقة
+            </p>
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              ستظهر هنا جميع المكالمات الصادرة والواردة والفائتة تلقائياً.
+            </p>
+          </div>
+        ) : (
+          <div className="divide-y divide-slate-100 dark:divide-slate-800/80">
+            {filteredLogs.map(({ entry, matchedContact }) => {
+              const isMissed = entry.direction === 'missed';
+              const isOutgoing = entry.direction === 'outgoing';
+              const directionLabel = isMissed
+                ? 'فائتة'
+                : isOutgoing
+                ? 'صادرة'
+                : 'واردة';
+
+              return (
+                <SwipeableContactRow
+                  key={entry.id}
+                  phoneNumber={entry.phoneNumber}
+                  contactName={matchedContact ? matchedContact.name : entry.phoneNumber}
+                  onSwipeCall={(phone) => onLogCall(phone, 'outgoing')}
                 >
-                  <div className="shrink-0">
+                  <div
+                    className="px-3.5 py-2.5 flex items-center justify-between gap-2.5 hover:bg-slate-50/70 dark:hover:bg-slate-800/50 transition-colors"
+                  >
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (matchedContact) {
+                          onSelectContactForEdit(matchedContact.id);
+                        } else {
+                          onSaveNewNumber(entry.phoneNumber);
+                        }
+                      }}
+                      className="flex items-center gap-3 text-right min-w-0 flex-1 cursor-pointer"
+                    >
                     <ContactAvatar
                       name={matchedContact ? matchedContact.name : '#'}
                       photoUrl={matchedContact?.photoUrl}
                       size="md"
                     />
-                  </div>
 
-                  <div className="min-w-0 flex-1 space-y-0.5">
-                    <div
-                      className={`text-sm font-bold truncate ${
-                        isMissed
-                          ? 'text-red-700 dark:text-red-400'
-                          : 'text-slate-900 dark:text-slate-100'
-                      }`}
-                    >
-                      {matchedContact ? matchedContact.name : 'رقم غير محفوظ'}
-                    </div>
-
-                    <div
-                      dir="ltr"
-                      className="font-mono text-xs text-slate-600 dark:text-slate-300 tabular-nums text-right truncate"
-                    >
-                      {entry.phoneNumber}
-                    </div>
-
-                    <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-slate-500 dark:text-slate-400">
-                      <span
-                        className={`inline-flex items-center gap-1 font-medium ${
+                    <div className="min-w-0 flex-1 space-y-0.5">
+                      <div
+                        dir={matchedContact ? undefined : 'ltr'}
+                        className={`text-sm font-semibold truncate ${
                           isMissed
-                            ? 'text-red-600 dark:text-red-400'
-                            : isOutgoing
-                            ? 'text-emerald-700 dark:text-emerald-400'
-                            : 'text-[#0B2C78] dark:text-blue-300'
-                        }`}
+                            ? 'text-red-700 dark:text-red-400'
+                            : 'text-slate-900 dark:text-slate-100'
+                        } ${matchedContact ? '' : 'font-mono text-right'}`}
                       >
-                        {isMissed ? (
-                          <PhoneMissed className="w-3 h-3" />
-                        ) : isOutgoing ? (
-                          <PhoneOutgoing className="w-3 h-3" />
-                        ) : (
-                          <PhoneIncoming className="w-3 h-3" />
-                        )}
-                        <span>{directionLabel}</span>
-                      </span>
-                      <span aria-hidden="true">·</span>
-                      <span className="tabular-nums">
-                        {formatCallDuration(entry.durationSeconds, entry.direction)}
-                      </span>
-                      <span aria-hidden="true">·</span>
-                      <span className="tabular-nums">
-                        {formatCallTimestamp(entry.timestamp)}
-                      </span>
-                    </div>
-                  </div>
-                </button>
+                        {matchedContact ? matchedContact.name : entry.phoneNumber}
+                      </div>
 
-                <div className="flex items-center gap-1 shrink-0">
-                  {!matchedContact && (
+                      {matchedContact && (
+                        <div
+                          dir="ltr"
+                          className="font-mono text-xs text-slate-500 dark:text-slate-400 tabular-nums text-right truncate"
+                        >
+                          {entry.phoneNumber}
+                        </div>
+                      )}
+
+                      <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px] text-slate-500 dark:text-slate-400">
+                        <span
+                          className={`inline-flex items-center gap-1 font-medium ${
+                            isMissed
+                              ? 'text-red-600 dark:text-red-400'
+                              : isOutgoing
+                              ? 'text-emerald-700 dark:text-emerald-400'
+                              : 'text-[#0B2C78] dark:text-blue-300'
+                          }`}
+                        >
+                          {isMissed ? (
+                            <PhoneMissed className="w-3 h-3" />
+                          ) : isOutgoing ? (
+                            <PhoneOutgoing className="w-3 h-3" />
+                          ) : (
+                            <PhoneIncoming className="w-3 h-3" />
+                          )}
+                          <span>{directionLabel}</span>
+                        </span>
+                        <span aria-hidden="true">·</span>
+                        <span className="tabular-nums">
+                          {formatCallDuration(entry.durationSeconds, entry.direction)}
+                        </span>
+                        <span aria-hidden="true">·</span>
+                        <span className="tabular-nums">
+                          {formatCallTimestamp(entry.timestamp)}
+                        </span>
+                      </div>
+                    </div>
+                  </button>
+
+                  <div className="flex items-center gap-0.5 shrink-0">
+                    {!matchedContact && (
+                      <button
+                        type="button"
+                        onClick={() => onSaveNewNumber(entry.phoneNumber)}
+                        title="حفظ الرقم كجهة اتصال"
+                        aria-label={`حفظ ${entry.phoneNumber}`}
+                        className="w-9 h-9 flex items-center justify-center rounded-full text-[#0B2C78] dark:text-blue-300 hover:bg-blue-50 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+                      >
+                        <UserPlus className="w-4 h-4" />
+                      </button>
+                    )}
+
+                    <a
+                      href={`tel:${entry.phoneNumber}`}
+                      onClick={() => onLogCall(entry.phoneNumber, 'outgoing')}
+                      title={`اتصال بـ ${matchedContact ? matchedContact.name : entry.phoneNumber}`}
+                      aria-label={`اتصال بـ ${entry.phoneNumber}`}
+                      className="w-9 h-9 flex items-center justify-center rounded-full text-emerald-600 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-950/60 transition-colors"
+                    >
+                      <Phone className="w-4 h-4" />
+                    </a>
+
                     <button
                       type="button"
-                      onClick={() => onSaveNewNumber(entry.phoneNumber)}
-                      title="حفظ الرقم كجهة اتصال"
-                      aria-label={`حفظ ${entry.phoneNumber}`}
-                      className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-xl text-[#0B2C78] dark:text-blue-300 hover:bg-blue-50 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+                      onClick={() => onDeleteLogEntry(entry.id)}
+                      title="حذف من السجل"
+                      aria-label="حذف السجل"
+                      className="w-9 h-9 flex items-center justify-center rounded-full text-slate-400 hover:text-red-700 dark:hover:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/50 transition-colors cursor-pointer"
                     >
-                      <UserPlus className="w-4 h-4" />
+                      <Trash2 className="w-4 h-4" />
                     </button>
-                  )}
-
-                  <a
-                    href={`tel:${entry.phoneNumber}`}
-                    onClick={() => onLogCall(entry.phoneNumber, 'outgoing')}
-                    title={`اتصال بـ ${matchedContact ? matchedContact.name : entry.phoneNumber}`}
-                    aria-label={`اتصال بـ ${entry.phoneNumber}`}
-                    className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white transition-colors"
-                  >
-                    <Phone className="w-4 h-4" />
-                  </a>
-
-                  <button
-                    type="button"
-                    onClick={() => onDeleteLogEntry(entry.id)}
-                    title="حذف من السجل"
-                    aria-label="حذف السجل"
-                    className="min-w-[38px] min-h-[40px] flex items-center justify-center rounded-xl text-slate-400 hover:text-red-700 dark:hover:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/50 transition-colors cursor-pointer"
-                  >
-                    <Trash2 className="w-4 h-4" />
-                  </button>
+                  </div>
                 </div>
-              </div>
-            );
-          })}
-        </div>
-      )}
+              </SwipeableContactRow>
+              );
+            })}
+          </div>
+        )}
+      </div>
     </div>
   );
 };

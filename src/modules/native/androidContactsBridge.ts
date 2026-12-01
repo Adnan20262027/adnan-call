@@ -1,5 +1,6 @@
 import { Capacitor, registerPlugin } from '@capacitor/core';
 import {
+  AppPermissionAudit,
   CallLogEntry,
   ContactRecord,
   SecureContactRecord,
@@ -32,6 +33,8 @@ export interface AdnanCallNativePlugin {
     contacts: SecureContactRecord[];
   }): Promise<{ savedCount: number }>;
   loadIsolatedSecureVault(): Promise<{ contacts: SecureContactRecord[] }>;
+  getInstalledContactsApps(): Promise<{ apps: AppPermissionAudit[] }>;
+  openAppPermissionSettings(options: { packageId?: string }): Promise<{ ok: boolean }>;
   addListener(
     eventName: 'watchdogContactsRestored',
     listenerFunc: (data: {
@@ -143,4 +146,36 @@ export async function loadIsolatedSecureVaultNative(): Promise<SecureContactReco
   if (!isAndroidNativeApp()) return [];
   const res = await AdnanCallNative.loadIsolatedSecureVault();
   return Array.isArray(res.contacts) ? res.contacts : [];
+}
+
+export async function getInstalledContactsAppsNative(): Promise<AppPermissionAudit[]> {
+  if (!isAndroidNativeApp()) return [];
+  try {
+    const res = await AdnanCallNative.getInstalledContactsApps();
+    return Array.isArray(res.apps) ? res.apps : [];
+  } catch {
+    return [];
+  }
+}
+
+export async function openAppPermissionSettingsNative(
+  packageId?: string
+): Promise<boolean> {
+  if (!isAndroidNativeApp()) return false;
+  try {
+    const res = await AdnanCallNative.openAppPermissionSettings({ packageId });
+    return Boolean(res.ok);
+  } catch {
+    return false;
+  }
+}
+
+export async function fetchNativeWatchdogEvents(): Promise<WatchdogEvent[]> {
+  if (!isAndroidNativeApp()) return [];
+  try {
+    const res = await AdnanCallNative.getWatchdogEvents();
+    return Array.isArray(res.events) ? res.events : [];
+  } catch {
+    return [];
+  }
 }

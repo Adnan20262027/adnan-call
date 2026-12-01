@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { ContactRecord } from '../src/types/contacts';
-import { exportToVcf, parseVcf } from '../src/utils/vcfCodec';
+import { decodeVcfBuffer, exportToVcf, parseVcf } from '../src/utils/vcfCodec';
 import { runPrecisionSearch } from '../src/modules/search/searchService';
 import {
   analyzeDuplicates,
@@ -503,6 +503,234 @@ test('18. Isolated Secure Contacts Vault keeps independent copies safe from phon
   assert.equal(reloaded[0].id, vaultOnly.id);
   assert.equal(reloaded[0].origin, 'vault_only');
 });
+
+test('19. VCF decoder cleanly parses vCard 2.1 Quoted-Printable, Windows-1256, UTF-16, Base64 photos, and UTF-8 mojibake', () => {
+  // A. vCard 2.1 Quoted-Printable with multi-line soft break (=) + Base64 photo ending in ==
+  const qpVcf = [
+    'BEGIN:VCARD',
+    'VERSION:2.1',
+    'N;CHARSET=UTF-8;ENCODING=QUOTED-PRINTABLE:=D8=A7=D9=84=D8=B9=D8=AA=D9=8A=D8=A8=D9=8A;=D8=B9=D8=A8=D8=AF=20=D8=A7=D9=84=D8=B1=',
+    '=D8=AD=D9=85=D9=86;;;',
+    'FN;CHARSET=UTF-8;ENCODING=QUOTED-PRINTABLE:=D8=B9=D8=A8=D8=AF=20=D8=A7=D9=84=D8=B1=',
+    '=D8=AD=D9=85=D9=86=20=D8=A7=D9=84=D8=B9=D8=AA=D9=8A=D8=A8=D9=8A',
+    'ORG;CHARSET=UTF-8;ENCODING=QUOTED-PRINTABLE:=D8=B4=D8=B1=D9=83=D8=A9=20=D8=A7=D9=84=D8=A3=D9=85=D9=84',
+    'TEL;CELL:0501112233',
+    'PHOTO;ENCODING=BASE64;PNG:iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==',
+    'END:VCARD',
+  ].join('\r\n');
+
+  const qpParsed = parseVcf(qpVcf);
+  assert.equal(qpParsed.length, 1);
+  assert.equal(qpParsed[0].name, 'عبد الرحمن العتيبي');
+  assert.equal(qpParsed[0].company, 'شركة الأمل');
+  assert.deepEqual(qpParsed[0].phones, ['0501112233']);
+  assert.ok(qpParsed[0].photoUrl?.startsWith('data:image/png;base64,'));
+
+  // B. Quoted-Printable with CHARSET=WINDOWS-1256 ("أحمد" = C3 CD E3 CF)
+  const cp1256QpVcf = [
+    'BEGIN:VCARD',
+    'VERSION:2.1',
+    'FN;CHARSET=WINDOWS-1256;ENCODING=QUOTED-PRINTABLE:=C3=CD=E3=CF',
+    'TEL;CELL:0552223344',
+    'END:VCARD',
+  ].join('\n');
+  const cp1256QpParsed = parseVcf(cp1256QpVcf);
+  assert.equal(cp1256QpParsed.length, 1);
+  assert.equal(cp1256QpParsed[0].name, 'أحمد');
+
+  // C. Raw Windows-1256 ANSI bytes (not UTF-8) via decodeVcfBuffer
+  const prefix = Buffer.from('BEGIN:VCARD\nVERSION:2.1\nFN:', 'ascii');
+  const arabicWin1256Bytes = Buffer.from([0xc3, 0xcd, 0xe3, 0xcf]); // أحمد
+  const suffix = Buffer.from('\nTEL;CELL:0563334455\nEND:VCARD', 'ascii');
+  const rawWin1256 = Buffer.concat([prefix, arabicWin1256Bytes, suffix]);
+  const decodedWin1256Text = decodeVcfBuffer(rawWin1256);
+  const decodedWin1256Parsed = parseVcf(decodedWin1256Text);
+  assert.equal(decodedWin1256Parsed.length, 1);
+  assert.equal(decodedWin1256Parsed[0].name, 'أحمد');
+
+  // D. UTF-16LE with BOM
+  const utf16Content = 'BEGIN:VCARD\nVERSION:3.0\nFN:سالم الغامدي\nTEL:0549998877\nEND:VCARD';
+  const utf16Bom = Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(utf16Content, 'utf16le')]);
+  const utf16Parsed = parseVcf(decodeVcfBuffer(utf16Bom));
+  assert.equal(utf16Parsed.length, 1);
+  assert.equal(utf16Parsed[0].name, 'سالم الغامدي');
+
+  // E. UTF-8-as-Windows-1252 mojibake ("أحمد" -> "Ø£Ø­Ù…Ø¯") + Apple item1 prefix + genuine Latin intact
+  const mojibakeBytes = Buffer.from('أحمد', 'utf8');
+  const win1252Decoder = new TextDecoder('windows-1252');
+  const mojibakeName = win1252Decoder.decode(mojibakeBytes);
+  const mojibakeVcf = [
+    'BEGIN:VCARD',
+    'VERSION:3.0',
+    `item1.FN:${mojibakeName}`,
+    'item1.TEL;VALUE=URI:tel:+966509876543',
+    'END:VCARD',
+    'BEGIN:VCARD',
+    'VERSION:3.0',
+    'FN:José Café',
+    'TEL:0500001111',
+    'END:VCARD',
+  ].join('\n');
+  const mojibakeParsed = parseVcf(mojibakeVcf);
+  assert.equal(mojibakeParsed.length, 2);
+  assert.equal(mojibakeParsed[0].name, 'أحمد');
+  assert.deepEqual(mojibakeParsed[0].phones, ['+966509876543']);
+  assert.equal(mojibakeParsed[1].name, 'José Café');
+});
+
+test('20. App permissions firewall supports Trust/Restrict policies, native scan merging, and deletion-threat detection', async () => {
+  const { INITIAL_APPS_AUDIT } = await import('../src/data/sampleContacts');
+  const {
+    mergeNativeInstalledAppsAudit,
+    resolveAppTrustStatus,
+    setAppTrustPolicy,
+    summarizeDeletionThreatApps,
+  } = await import('../src/modules/security/permissionAuditService');
+  const bridge = await import('../src/modules/native/androidContactsBridge');
+
+  // WhatsApp defaults to trusted
+  const whatsapp = INITIAL_APPS_AUDIT.find((a) => a.packageId.includes('whatsapp'));
+  assert.ok(whatsapp);
+  assert.equal(resolveAppTrustStatus(whatsapp), 'trusted');
+
+  // FlashClean starts unreviewed with WRITE_CONTACTS -> flagged in deletion threats
+  const initialThreats = summarizeDeletionThreatApps(INITIAL_APPS_AUDIT);
+  assert.ok(initialThreats.some((a) => a.packageId === 'com.flashclean.booster.app'));
+  assert.equal(
+    initialThreats.some((a) => a.packageId.includes('whatsapp')),
+    false
+  );
+
+  // Restricting FlashClean removes it from unreviewed threats and marks revoked = true
+  const restrictedRes = setAppTrustPolicy(
+    INITIAL_APPS_AUDIT,
+    'com.flashclean.booster.app',
+    'restricted'
+  );
+  assert.equal(restrictedRes.target?.trustStatus, 'restricted');
+  assert.equal(restrictedRes.target?.revoked, true);
+  assert.equal(
+    summarizeDeletionThreatApps(restrictedRes.nextApps).some(
+      (a) => a.packageId === 'com.flashclean.booster.app'
+    ),
+    false
+  );
+
+  // Granting trust to CallerID keeps it trusted and out of threats
+  const trustedRes = setAppTrustPolicy(
+    restrictedRes.nextApps,
+    'com.social.callerid.free',
+    'trusted'
+  );
+  assert.equal(trustedRes.target?.trustStatus, 'trusted');
+  assert.equal(trustedRes.target?.revoked, false);
+
+  // Merging native scanned apps preserves prior user trust/restriction policies
+  const merged = mergeNativeInstalledAppsAudit(trustedRes.nextApps, [
+    {
+      packageId: 'com.flashclean.booster.app',
+      appName: 'FlashClean',
+      permissions: ['READ_CONTACTS', 'WRITE_CONTACTS', 'INTERNET'],
+      riskLevel: 'high',
+      lastAccessed: '2026/12/01',
+      revoked: false,
+      osContactsGranted: true,
+      note: 'native scan',
+    },
+    {
+      packageId: 'com.whatsapp',
+      appName: 'WhatsApp',
+      permissions: ['READ_CONTACTS', 'WRITE_CONTACTS', 'INTERNET'],
+      riskLevel: 'high',
+      lastAccessed: '2026/12/01',
+      revoked: false,
+      osContactsGranted: true,
+      note: 'native scan',
+    },
+  ]);
+  assert.equal(merged[0].trustStatus, 'restricted');
+  assert.equal(merged[1].trustStatus, 'trusted');
+
+  // Safe non-Android bridge fallbacks
+  assert.deepEqual(await bridge.getInstalledContactsAppsNative(), []);
+  assert.equal(await bridge.openAppPermissionSettingsNative('com.whatsapp'), false);
+  assert.deepEqual(await bridge.fetchNativeWatchdogEvents(), []);
+});
+
+test('21. Auto-backup scheduler handles 3 channels, day/hour durations, due checks, and persistence', async () => {
+  const {
+    computeNextRunIso,
+    countEnabledAutoBackupChannels,
+    createDefaultAutoBackupSchedule,
+    formatIntervalLabelArabic,
+    getScheduleIntervalMs,
+    isChannelBackupDue,
+    isValidAutoBackupScheduleState,
+    markChannelRunCompleted,
+    updateChannelSchedule,
+  } = await import('../src/modules/backup/autoBackupScheduler');
+  const { safeReadJson, safeWriteJson } = await import(
+    '../src/modules/storage/localStore'
+  );
+
+  const initial = createDefaultAutoBackupSchedule();
+  assert.equal(countEnabledAutoBackupChannels(initial), 0);
+  assert.equal(getScheduleIntervalMs(initial.localStorageDevice), 24 * 3600 * 1000);
+  assert.equal(getScheduleIntervalMs(initial.googleDrive), 7 * 24 * 3600 * 1000);
+  assert.equal(getScheduleIntervalMs(initial.email), 30 * 24 * 3600 * 1000);
+
+  // Enable local device backup every 24h and email backup with custom 2 days + 6 hours
+  const startIso = '2026-12-01T10:00:00.000Z';
+  let updated = updateChannelSchedule(
+    initial,
+    'localStorageDevice',
+    { enabled: true, frequency: 'every_24h' },
+    startIso
+  );
+  updated = updateChannelSchedule(
+    updated,
+    'email',
+    { enabled: true, frequency: 'custom', customDays: 2, customHours: 6, recipientEmail: 'user@example.com' },
+    startIso
+  );
+
+  assert.equal(countEnabledAutoBackupChannels(updated), 2);
+  assert.equal(formatIntervalLabelArabic(updated.localStorageDevice), 'كل 24 ساعة');
+  assert.equal(formatIntervalLabelArabic(updated.email), 'كل 2 يوم و 6 ساعة');
+  assert.equal(getScheduleIntervalMs(updated.email), (2 * 24 + 6) * 3600 * 1000);
+
+  // Not due immediately after scheduling when nextRunAt is in the future
+  const startMs = Date.parse(startIso);
+  assert.equal(isChannelBackupDue(updated.localStorageDevice, startMs + 1000), false);
+  assert.equal(
+    isChannelBackupDue(updated.localStorageDevice, startMs + 24 * 3600 * 1000 + 1),
+    true
+  );
+
+  // Completing run advances lastRunAt and nextRunAt cleanly
+  const completedIso = computeNextRunIso(startIso, updated.localStorageDevice);
+  const afterRun = markChannelRunCompleted(updated, 'localStorageDevice', completedIso);
+  assert.equal(afterRun.localStorageDevice.lastRunAt, completedIso);
+  assert.ok(afterRun.localStorageDevice.nextRunAt);
+  assert.equal(
+    isChannelBackupDue(afterRun.localStorageDevice, Date.parse(completedIso) + 1000),
+    false
+  );
+
+  // Storage round-trip check
+  const adapter = new MemoryStorageAdapter();
+  safeWriteJson(adapter, STORAGE_KEYS.autoBackupSchedule, afterRun);
+  const reloaded = safeReadJson(
+    adapter,
+    STORAGE_KEYS.autoBackupSchedule,
+    createDefaultAutoBackupSchedule(),
+    isValidAutoBackupScheduleState
+  );
+  assert.equal(reloaded.email.recipientEmail, 'user@example.com');
+  assert.equal(reloaded.localStorageDevice.enabled, true);
+});
+
+
 
 
 

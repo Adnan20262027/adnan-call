@@ -17,7 +17,7 @@ export interface SavePickerWindow extends Window {
 }
 
 export const GOOGLE_DRIVE_DISABLED_NOTICE =
-  'تم إيقاف ربط Google Drive بناءً على اختيارك أثناء الإعداد. جميع النسخ الاحتياطية المشفرة والتصدير للجهاز ومشاركة البريد الإلكتروني متاحة محلياً بالكامل.';
+  'ربط Google Drive غير مكتمل حالياً لأن الخادم رفض إعداد صلاحيات السحابة على المشروع المحدد (gen-lang-client-0276754925). النسخ الاحتياطي المشفر للتخزين الداخلي ومشاركة البريد والنسخ التلقائي المحلي تعمل بالكامل.';
 
 export async function createEncryptedLocalBackup(params: {
   contacts: ContactRecord[];

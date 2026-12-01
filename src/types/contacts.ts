@@ -65,6 +65,8 @@ export interface WatchdogEvent {
   affectedCount: number;
 }
 
+export type AppTrustPolicy = 'trusted' | 'restricted' | 'unreviewed';
+
 export interface AppPermissionAudit {
   packageId: string;
   appName: string;
@@ -72,6 +74,9 @@ export interface AppPermissionAudit {
   riskLevel: 'high' | 'medium' | 'low';
   lastAccessed: string;
   revoked: boolean;
+  trustStatus?: AppTrustPolicy;
+  isSystemApp?: boolean;
+  osContactsGranted?: boolean;
   note: string;
 }
 
@@ -146,3 +151,24 @@ export type AppNavigationTarget =
   | 'call_log'
   | 'dialer'
   | 'settings';
+
+export type BackupScheduleFrequency = 'every_24h' | 'weekly' | 'monthly' | 'custom';
+
+export type AutoBackupChannelId = 'localStorageDevice' | 'googleDrive' | 'email';
+
+export interface AutoBackupChannelConfig {
+  enabled: boolean;
+  frequency: BackupScheduleFrequency;
+  customDays: number;
+  customHours: number;
+  lastRunAt: string | null;
+  nextRunAt: string | null;
+  recipientEmail?: string;
+}
+
+export interface AutoBackupScheduleState {
+  localStorageDevice: AutoBackupChannelConfig;
+  googleDrive: AutoBackupChannelConfig;
+  email: AutoBackupChannelConfig;
+}
+

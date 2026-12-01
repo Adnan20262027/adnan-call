@@ -1,5 +1,6 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Check,
   ChevronDown,
   Image as ImageIcon,
   Phone,
@@ -18,6 +19,10 @@ import {
   sortContacts,
 } from '../modules/contacts/contactService';
 import { runPrecisionSearch } from '../modules/search/searchService';
+import {
+  ContactActionPopup,
+  ContactActionTarget,
+} from '../modules/ui/ContactActionPopup';
 import { ContactAvatar } from '../modules/ui/ContactAvatar';
 import { splitPhoneTokens } from '../utils/arabicNormalize';
 
@@ -42,6 +47,7 @@ interface ContactsDirectoryProps {
   ) => ContactRecord | void;
   onUpdateContact: (id: string, patch: Partial<ContactInput>) => void;
   onDeleteContact: (id: string, force?: boolean) => void;
+  onDeleteMultipleContacts?: (ids: string[]) => void;
   onLogCall?: (phoneNumber: string) => void;
 }
 
@@ -65,12 +71,74 @@ export const ContactsDirectory: React.FC<ContactsDirectoryProps> = ({
   onAddContactWithMode,
   onUpdateContact,
   onDeleteContact,
+  onDeleteMultipleContacts,
   onLogCall,
 }) => {
   const [query, setQuery] = useState('');
   const [visibleLimit, setVisibleLimit] = useState(DIRECTORY_PAGE_SIZE);
   const [formOpen, setFormOpen] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
+  const [selectionMode, setSelectionMode] = useState(false);
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  const [confirmBatchDeleteOpen, setConfirmBatchDeleteOpen] = useState(false);
+  const [popupTarget, setPopupTarget] = useState<ContactActionTarget | null>(null);
+
+  const longPressTimerRef = useRef<number | null>(null);
+  const pointerStartRef = useRef<{ x: number; y: number } | null>(null);
+  const suppressNextClickRef = useRef(false);
+
+  const clearLongPress = () => {
+    if (longPressTimerRef.current !== null) {
+      window.clearTimeout(longPressTimerRef.current);
+      longPressTimerRef.current = null;
+    }
+    pointerStartRef.current = null;
+  };
+
+  const openActionMenuForContact = (
+    contact: ContactRecord,
+    x: number,
+    y: number
+  ) => {
+    suppressNextClickRef.current = true;
+    setPopupTarget({ contact, x, y });
+    if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+      try {
+        navigator.vibrate(25);
+      } catch {
+        // Ignore vibrate block
+      }
+    }
+  };
+
+  const enterSelectionWithId = (id: string) => {
+    setSelectionMode(true);
+    setConfirmBatchDeleteOpen(false);
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      next.add(id);
+      return next;
+    });
+  };
+
+  const toggleSelectId = (id: string) => {
+    setConfirmBatchDeleteOpen(false);
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) {
+        next.delete(id);
+      } else {
+        next.add(id);
+      }
+      return next;
+    });
+  };
+
+  const exitSelectionMode = () => {
+    setSelectionMode(false);
+    setSelectedIds(new Set());
+    setConfirmBatchDeleteOpen(false);
+  };
 
   // Add/Edit form state — each phone has its own dedicated input box
   const [formName, setFormName] = useState('');
@@ -533,8 +601,8 @@ export const ContactsDirectory: React.FC<ContactsDirectoryProps> = ({
         </form>
       ) : (
         <>
-          {/* Search Toolbar Only */}
-          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4">
+          {/* Search & Top-of-List Circular Select All Dot */}
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 space-y-3">
             <div className="relative">
               <Search className="w-4 h-4 text-slate-400 dark:text-slate-500 absolute right-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
               <input
@@ -555,6 +623,116 @@ export const ContactsDirectory: React.FC<ContactsDirectoryProps> = ({
                 </button>
               )}
             </div>
+
+            {searchResults.length > 0 && (
+              <div className="pt-2 border-t border-slate-100 dark:border-slate-800 space-y-2.5">
+                {(() => {
+                  const allSelected =
+                    searchResults.length > 0 &&
+                    searchResults.every((c) => selectedIds.has(c.id));
+                  return (
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setConfirmBatchDeleteOpen(false);
+                          if (allSelected) {
+                            setSelectedIds(new Set());
+                          } else {
+                            setSelectionMode(true);
+                            setSelectedIds(new Set(searchResults.map((c) => c.id)));
+                          }
+                        }}
+                        className="inline-flex items-center gap-2.5 min-h-[34px] text-xs font-bold text-slate-700 dark:text-slate-200 cursor-pointer"
+                        aria-label="تحديد جميع جهات الاتصال"
+                      >
+                        <span
+                          className={`w-5 h-5 rounded-full border-2 flex items-center justify-center transition-colors shrink-0 ${
+                            allSelected
+                              ? 'bg-[#0B2C78] dark:bg-blue-500 border-[#0B2C78] dark:border-blue-500 text-white'
+                              : selectedIds.size > 0
+                              ? 'border-[#0B2C78] dark:border-blue-400 bg-white dark:bg-slate-900'
+                              : 'border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900'
+                          }`}
+                        >
+                          {allSelected ? (
+                            <Check className="w-3 h-3 stroke-[3]" />
+                          ) : selectedIds.size > 0 ? (
+                            <span className="w-2.5 h-2.5 rounded-full bg-[#0B2C78] dark:bg-blue-400" />
+                          ) : null}
+                        </span>
+                        <span>
+                          {allSelected
+                            ? `إلغاء تحديد الكل (${searchResults.length})`
+                            : `تحديد الكل (${searchResults.length})`}
+                        </span>
+                      </button>
+
+                      {(selectionMode || selectedIds.size > 0) && (
+                        <div className="flex flex-wrap items-center gap-2">
+                          {selectedIds.size > 0 && (
+                            <span className="text-xs font-bold text-[#0B2C78] dark:text-blue-300 tabular-nums">
+                              المحدد: {selectedIds.size}
+                            </span>
+                          )}
+
+                          {selectedIds.size > 0 && (
+                            <button
+                              type="button"
+                              onClick={() => setConfirmBatchDeleteOpen((prev) => !prev)}
+                              className="min-h-[34px] inline-flex items-center gap-1 px-3 py-1 bg-red-600 hover:bg-red-700 text-white text-xs font-bold rounded-xl cursor-pointer"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                              <span>حذف ({selectedIds.size})</span>
+                            </button>
+                          )}
+
+                          <button
+                            type="button"
+                            onClick={exitSelectionMode}
+                            className="min-h-[34px] px-2.5 py-1 bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 text-xs font-semibold rounded-xl cursor-pointer"
+                          >
+                            إلغاء
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })()}
+
+                {confirmBatchDeleteOpen && selectedIds.size > 0 && (
+                  <div className="bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-900 rounded-xl p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                    <span className="text-xs text-red-900 dark:text-red-200 font-medium">
+                      تأكيد حذف {selectedIds.size} جهة اتصال؟
+                    </span>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const ids = Array.from(selectedIds);
+                          if (onDeleteMultipleContacts) {
+                            onDeleteMultipleContacts(ids);
+                          } else {
+                            ids.forEach((id) => onDeleteContact(id, true));
+                          }
+                          exitSelectionMode();
+                        }}
+                        className="min-h-[36px] px-3.5 py-1 bg-red-700 hover:bg-red-800 text-white text-xs font-bold rounded-xl cursor-pointer"
+                      >
+                        نعم، احذف
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setConfirmBatchDeleteOpen(false)}
+                        className="min-h-[36px] px-3 py-1 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 text-xs font-semibold rounded-xl cursor-pointer"
+                      >
+                        تراجع
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
           </div>
 
           {/* Clean Names & Numbers Cards with Separate Phone Rows */}
@@ -567,78 +745,134 @@ export const ContactsDirectory: React.FC<ContactsDirectoryProps> = ({
           ) : (
             <div className="space-y-3">
               <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
-                {visibleResults.map((contact) => (
-                  <div
-                    key={contact.id}
-                    className="bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 rounded-2xl px-4 py-3 flex items-start justify-between gap-3 hover:border-[#0B2C78]/30 dark:hover:border-blue-500/40 transition-colors"
-                  >
-                    <button
-                      type="button"
-                      onClick={() =>
-                        onSelectContact ? onSelectContact(contact.id) : openEditForm(contact)
-                      }
-                      className="flex items-start gap-3 text-right min-w-0 flex-1 cursor-pointer"
+                {visibleResults.map((contact) => {
+                  const isSelected = selectedIds.has(contact.id);
+                  return (
+                    <div
+                      key={contact.id}
+                      onContextMenu={(e) => {
+                        e.preventDefault();
+                        openActionMenuForContact(contact, e.clientX, e.clientY);
+                      }}
+                      className={`rounded-2xl px-4 py-3 flex items-start justify-between gap-3 border transition-colors no-touch-callout touch-pan-y ${
+                        selectionMode && isSelected
+                          ? 'bg-blue-50/90 dark:bg-blue-950/60 border-[#0B2C78] dark:border-blue-400'
+                          : 'bg-white dark:bg-slate-900 border-slate-200/90 dark:border-slate-800 hover:border-[#0B2C78]/30 dark:hover:border-blue-500/40'
+                      }`}
                     >
-                      <div className="pt-0.5 shrink-0">
-                        <ContactAvatar
-                          name={contact.name}
-                          photoUrl={contact.photoUrl}
-                          size="md"
-                        />
-                      </div>
-                      <div className="min-w-0 flex-1 space-y-1">
-                        <div className="text-sm font-bold text-slate-900 dark:text-slate-100 truncate">
-                          {contact.name}
-                        </div>
-                        {contact.phones.length > 0 ? (
-                          <div className="space-y-0.5">
-                            {contact.phones.map((phone, idx) => (
-                              <div
-                                key={`${contact.id}_dir_p_${idx}`}
-                                dir="ltr"
-                                className="font-mono text-xs text-slate-600 dark:text-slate-300 tabular-nums text-right truncate"
-                              >
-                                {phone}
-                              </div>
-                            ))}
-                          </div>
-                        ) : (
-                          <div className="text-xs text-slate-400 dark:text-slate-500">
-                            بدون رقم مسجل
+                      <button
+                        type="button"
+                        onPointerDown={(e) => {
+                          if (e.button !== 0 && e.pointerType === 'mouse') return;
+                          clearLongPress();
+                          const startX = e.clientX;
+                          const startY = e.clientY;
+                          pointerStartRef.current = { x: startX, y: startY };
+                          longPressTimerRef.current = window.setTimeout(() => {
+                            openActionMenuForContact(contact, startX, startY);
+                            clearLongPress();
+                          }, 360);
+                        }}
+                        onPointerMove={(e) => {
+                          if (!pointerStartRef.current) return;
+                          const dx = Math.abs(e.clientX - pointerStartRef.current.x);
+                          const dy = Math.abs(e.clientY - pointerStartRef.current.y);
+                          if (dx > 14 || dy > 14) {
+                            clearLongPress();
+                          }
+                        }}
+                        onPointerUp={clearLongPress}
+                        onPointerCancel={clearLongPress}
+                        onClick={() => {
+                          if (suppressNextClickRef.current) {
+                            suppressNextClickRef.current = false;
+                            return;
+                          }
+                          if (selectionMode) {
+                            toggleSelectId(contact.id);
+                          } else if (onSelectContact) {
+                            onSelectContact(contact.id);
+                          } else {
+                            openEditForm(contact);
+                          }
+                        }}
+                        className="flex items-start gap-3 text-right min-w-0 flex-1 cursor-pointer"
+                      >
+                        {selectionMode && (
+                          <div className="pt-2 shrink-0">
+                            <span
+                              className={`w-5 h-5 rounded-full border-2 flex items-center justify-center transition-colors ${
+                                isSelected
+                                  ? 'bg-[#0B2C78] dark:bg-blue-500 border-[#0B2C78] dark:border-blue-500 text-white'
+                                  : 'border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900'
+                              }`}
+                            >
+                              {isSelected && <Check className="w-3 h-3 stroke-[3]" />}
+                            </span>
                           </div>
                         )}
-                        {defaultSortMode === 'date_added' && (
-                          <div className="text-[11px] text-slate-400 dark:text-slate-500 tabular-nums">
-                            أُضيف:{' '}
-                            {new Date(
-                              contact.createdAt ?? contact.updatedAt
-                            ).toLocaleDateString('ar-SA', {
-                              year: 'numeric',
-                              month: 'short',
-                              day: 'numeric',
-                            })}
-                          </div>
-                        )}
-                      </div>
-                    </button>
 
-                    {contact.phones.length > 0 && (
-                      <div className="flex flex-col items-center gap-1 shrink-0">
-                        {contact.phones.map((phone, idx) => (
-                          <a
-                            key={`${contact.id}_dir_call_${idx}`}
-                            href={`tel:${phone}`}
-                            onClick={() => onLogCall?.(phone)}
-                            title={`اتصال بـ ${contact.name} (${phone})`}
-                            className="min-w-[38px] min-h-[38px] flex items-center justify-center rounded-xl text-emerald-600 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-950/60 transition-colors"
-                          >
-                            <Phone className="w-4 h-4" />
-                          </a>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-                ))}
+                        <div className="pt-0.5 shrink-0">
+                          <ContactAvatar
+                            name={contact.name}
+                            photoUrl={contact.photoUrl}
+                            size="md"
+                          />
+                        </div>
+                        <div className="min-w-0 flex-1 space-y-1">
+                          <div className="text-sm font-bold text-slate-900 dark:text-slate-100 truncate">
+                            {contact.name}
+                          </div>
+                          {contact.phones.length > 0 ? (
+                            <div className="space-y-0.5">
+                              {contact.phones.map((phone, idx) => (
+                                <div
+                                  key={`${contact.id}_dir_p_${idx}`}
+                                  dir="ltr"
+                                  className="font-mono text-xs text-slate-600 dark:text-slate-300 tabular-nums text-right truncate"
+                                >
+                                  {phone}
+                                </div>
+                              ))}
+                            </div>
+                          ) : (
+                            <div className="text-xs text-slate-400 dark:text-slate-500">
+                              بدون رقم مسجل
+                            </div>
+                          )}
+                          {defaultSortMode === 'date_added' && (
+                            <div className="text-[11px] text-slate-400 dark:text-slate-500 tabular-nums">
+                              أُضيف:{' '}
+                              {new Date(
+                                contact.createdAt ?? contact.updatedAt
+                              ).toLocaleDateString('ar-SA', {
+                                year: 'numeric',
+                                month: 'short',
+                                day: 'numeric',
+                              })}
+                            </div>
+                          )}
+                        </div>
+                      </button>
+
+                      {!selectionMode && contact.phones.length > 0 && (
+                        <div className="flex flex-col items-center gap-1 shrink-0">
+                          {contact.phones.map((phone, idx) => (
+                            <a
+                              key={`${contact.id}_dir_call_${idx}`}
+                              href={`tel:${phone}`}
+                              onClick={() => onLogCall?.(phone)}
+                              title={`اتصال بـ ${contact.name} (${phone})`}
+                              className="min-w-[38px] min-h-[38px] flex items-center justify-center rounded-xl text-emerald-600 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-950/60 transition-colors"
+                            >
+                              <Phone className="w-4 h-4" />
+                            </a>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
               </div>
 
               {visibleResults.length < searchResults.length && (
@@ -661,6 +895,18 @@ export const ContactsDirectory: React.FC<ContactsDirectoryProps> = ({
           )}
         </>
       )}
+
+      <ContactActionPopup
+        target={popupTarget}
+        deleteConfirmLabel="حذف جهة الاتصال من دفتر الهاتف؟"
+        onClose={() => setPopupTarget(null)}
+        onSelect={enterSelectionWithId}
+        onDelete={(id) => onDeleteContact(id, true)}
+        onEdit={(id) => {
+          const found = contacts.find((c) => c.id === id);
+          if (found) openEditForm(found);
+        }}
+      />
     </div>
   );
 };

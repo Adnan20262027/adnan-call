@@ -1,5 +1,6 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ArrowRight,
   Check,
   Copy,
   Download,
@@ -13,6 +14,7 @@ import {
   Smartphone,
   Star,
   Trash2,
+  Upload,
   UserPlus,
   X,
 } from 'lucide-react';
@@ -33,7 +35,10 @@ import {
   isRecordPresentInSet,
 } from '../contacts/secureVaultService';
 import { verifyPinCode } from '../vault/vaultCrypto';
+import { ContactActionPopup, ContactActionTarget } from './ContactActionPopup';
 import { ContactAvatar } from './ContactAvatar';
+import { MoreOverflowMenu, OverflowMenuItem } from './MoreOverflowMenu';
+import { SwipeableContactRow } from './SwipeableContactRow';
 
 interface SecureContactsScreenProps {
   secureContacts: SecureContactRecord[];
@@ -45,10 +50,13 @@ interface SecureContactsScreenProps {
   onAddSecureOnly: (input: ContactInput) => void;
   onUpdateSecureContact: (id: string, patch: Partial<ContactInput>) => void;
   onDeleteSecureContact: (id: string) => void;
+  onDeleteMultipleSecureContacts?: (ids: string[]) => void;
   onRestoreToPhonebook: (secureContact: SecureContactRecord) => void;
+  onRestoreSelectedToPhonebook?: (selected: SecureContactRecord[]) => void;
   onRestoreAllMissingToPhonebook: (missing: SecureContactRecord[]) => void;
   onCopySelectedFromPhonebook: (selectedIds: Set<string>) => void;
   onCopyAllFromPhonebook: () => void;
+  onTriggerImportSecureVcf?: () => void;
   onOpenEncryptedBackup: () => void;
   onLogCall?: (phoneNumber: string) => void;
 }
@@ -65,18 +73,71 @@ export const SecureContactsScreen: React.FC<SecureContactsScreenProps> = ({
   onAddSecureOnly,
   onUpdateSecureContact,
   onDeleteSecureContact,
+  onDeleteMultipleSecureContacts,
   onRestoreToPhonebook,
+  onRestoreSelectedToPhonebook,
   onRestoreAllMissingToPhonebook,
   onCopySelectedFromPhonebook,
   onCopyAllFromPhonebook,
+  onTriggerImportSecureVcf,
   onOpenEncryptedBackup,
   onLogCall,
 }) => {
+  const [searchActive, setSearchActive] = useState(false);
   const [query, setQuery] = useState('');
   const [filterMode, setFilterMode] = useState<SecureFilterMode>('all');
   const [copiedFeedbackKey, setCopiedFeedbackKey] = useState<string | null>(null);
   const [selectedDetailId, setSelectedDetailId] = useState<string | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [selectionMode, setSelectionMode] = useState(false);
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  const [confirmBatchDeleteOpen, setConfirmBatchDeleteOpen] = useState(false);
+  const [popupTarget, setPopupTarget] = useState<ContactActionTarget | null>(null);
+
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    if (searchActive) {
+      window.setTimeout(() => searchInputRef.current?.focus(), 20);
+    }
+  }, [searchActive]);
+
+  const openActionMenuForContact = (
+    contact: SecureContactRecord,
+    x: number,
+    y: number
+  ) => {
+    setPopupTarget({ contact, x, y });
+  };
+
+  const enterSelectionWithId = (id: string) => {
+    setSelectionMode(true);
+    setConfirmBatchDeleteOpen(false);
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      next.add(id);
+      return next;
+    });
+  };
+
+  const toggleSelectId = (id: string) => {
+    setConfirmBatchDeleteOpen(false);
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) {
+        next.delete(id);
+      } else {
+        next.add(id);
+      }
+      return next;
+    });
+  };
+
+  const exitSelectionMode = () => {
+    setSelectionMode(false);
+    setSelectedIds(new Set());
+    setConfirmBatchDeleteOpen(false);
+  };
 
   // PIN unlock form state
   const [pinInput, setPinInput] = useState('');
@@ -258,6 +319,54 @@ export const SecureContactsScreen: React.FC<SecureContactsScreenProps> = ({
     setEditingId(null);
   };
 
+  const overflowItems = useMemo<OverflowMenuItem[]>(() => {
+    const items: OverflowMenuItem[] = [];
+    if (onTriggerImportSecureVcf) {
+      items.push({
+        id: 'import_secure_vcf',
+        label: 'استيراد من الذاكرة (.vcf)',
+        subtitle: 'إضافة مباشرة إلى الخزنة المعزولة',
+        icon: <Upload className="w-4 h-4 text-amber-600 dark:text-amber-400" />,
+        onSelect: onTriggerImportSecureVcf,
+      });
+    }
+    if (phoneContacts.length > 0) {
+      items.push({
+        id: 'import_phonebook',
+        label: 'استيراد من دفتر الهاتف',
+        subtitle: `نسخ من ${phoneContacts.length} اسم محفوظ`,
+        icon: <Smartphone className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />,
+        onSelect: () => {
+          setPickerQuery('');
+          setSelectedPickerIds(new Set());
+          setPickerOpen(true);
+        },
+      });
+    }
+    items.push({
+      id: 'encrypted_backup',
+      label: 'تصدير مشفر منفصل',
+      subtitle: 'ملف خزنة محمي بكلمة مرور',
+      icon: <Download className="w-4 h-4 text-[#0B2C78] dark:text-blue-400" />,
+      onSelect: onOpenEncryptedBackup,
+    });
+    if (pinLock?.enabled) {
+      items.push({
+        id: 'lock_vault',
+        label: 'قفل الخزنة الآن',
+        icon: <Lock className="w-4 h-4 text-slate-600 dark:text-slate-300" />,
+        onSelect: onLockVault,
+      });
+    }
+    return items;
+  }, [
+    onTriggerImportSecureVcf,
+    phoneContacts.length,
+    onOpenEncryptedBackup,
+    pinLock?.enabled,
+    onLockVault,
+  ]);
+
   if (isLocked) {
     return (
       <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl p-6 max-w-md mx-auto text-center space-y-4 mt-4">
@@ -301,239 +410,406 @@ export const SecureContactsScreen: React.FC<SecureContactsScreenProps> = ({
   }
 
   return (
-    <div className="space-y-5">
-      {/* Secure Vault Hero Header */}
-      <section className="bg-gradient-to-b from-[#0B2C78] to-[#1342AC] text-white rounded-3xl p-4 sm:p-5 space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-3 min-w-0">
-            <div className="w-11 h-11 rounded-2xl bg-emerald-500/20 border border-emerald-300/30 flex items-center justify-center shrink-0">
-              <ShieldCheck className="w-5 h-5 text-emerald-300" />
-            </div>
-            <div className="min-w-0">
-              <h1 className="text-base sm:text-lg font-bold tracking-tight">
-                جهات الاتصال الآمنة
-              </h1>
-              <p className="text-xs text-blue-100/90 mt-0.5 tabular-nums">
-                {secureContacts.length} اسم محفوظ · معزولة عن الإنترنت والتطبيقات ومزامنة Google
-              </p>
-            </div>
-          </div>
+    <div className="space-y-2">
+      {/* Clean Minimal Header */}
+      <header className="bg-white dark:bg-slate-950 border-b border-slate-200/80 dark:border-slate-800/80 rounded-2xl px-3 py-2">
+        {searchActive || query.trim().length > 0 ? (
+          <div className="flex items-center gap-2 min-h-[44px]">
+            <button
+              type="button"
+              onClick={() => {
+                setQuery('');
+                setSearchActive(false);
+              }}
+              aria-label="الرجوع"
+              className="w-10 h-10 rounded-full flex items-center justify-center text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 shrink-0 cursor-pointer"
+            >
+              <ArrowRight className="w-5 h-5" />
+            </button>
 
-          <div className="flex flex-wrap items-center gap-2 shrink-0">
-            {pinLock?.enabled && (
+            <input
+              ref={searchInputRef}
+              type="text"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder={`بحث في ${secureContacts.length} جهة آمنة`}
+              className="flex-1 min-w-0 bg-transparent text-sm sm:text-base text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none"
+            />
+
+            {query && (
               <button
                 type="button"
-                onClick={onLockVault}
-                className="min-h-[40px] inline-flex items-center gap-1.5 px-3 py-2 bg-white/12 hover:bg-white/20 border border-white/20 text-white text-xs font-semibold rounded-xl cursor-pointer whitespace-nowrap"
+                onClick={() => setQuery('')}
+                aria-label="مسح البحث"
+                className="w-10 h-10 rounded-full flex items-center justify-center text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 shrink-0 cursor-pointer"
               >
-                <Lock className="w-3.5 h-3.5" />
-                <span>قفل الآن</span>
+                <X className="w-5 h-5" />
               </button>
             )}
-
-            <button
-              type="button"
-              onClick={openAddModal}
-              className="min-h-[40px] inline-flex items-center gap-1.5 px-3.5 py-2 bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold rounded-xl transition-colors cursor-pointer whitespace-nowrap"
-            >
-              <Plus className="w-4 h-4" />
-              <span>إضافة للخزنة</span>
-            </button>
           </div>
-        </div>
+        ) : (
+          <div className="flex items-center justify-between gap-2 min-h-[44px]">
+            <div className="flex items-center gap-2 min-w-0 px-1">
+              <ShieldCheck className="w-5 h-5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+              <div className="min-w-0">
+                <div className="flex items-baseline gap-2">
+                  <h1 className="text-lg font-bold tracking-tight text-slate-900 dark:text-white truncate">
+                    جهات الاتصال الآمنة
+                  </h1>
+                  <span className="text-xs font-medium text-slate-400 dark:text-slate-500 tabular-nums shrink-0">
+                    {secureContacts.length}
+                  </span>
+                </div>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                  معزولة عن الإنترنت والمزامنة
+                </p>
+              </div>
+            </div>
 
-        {/* Search Input */}
-        <div className="relative">
-          <Search className="w-4 h-4 text-slate-400 dark:text-slate-500 absolute right-4 top-1/2 -translate-y-1/2 pointer-events-none" />
-          <input
-            type="text"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            placeholder="البحث السريع في الخزنة بالاسم أو الرقم..."
-            className="w-full min-h-[48px] pr-11 pl-11 py-3 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 rounded-2xl text-sm shadow-xs focus:outline-none focus:ring-2 focus:ring-emerald-400"
-          />
-          {query && (
-            <button
-              type="button"
-              onClick={() => setQuery('')}
-              className="absolute left-3 top-1/2 -translate-y-1/2 min-w-[36px] min-h-[36px] flex items-center justify-center text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer"
-              aria-label="مسح البحث"
-            >
-              <X className="w-4 h-4" />
-            </button>
-          )}
-        </div>
-
-        {/* Utility Actions Row + Filter Bar */}
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 pt-1 border-t border-white/15">
-          <div className="flex flex-wrap items-center gap-1 p-1 bg-white/10 rounded-xl">
-            <button
-              type="button"
-              onClick={() => setFilterMode('all')}
-              className={`min-h-[34px] px-3 py-1 text-xs font-semibold rounded-lg transition-colors cursor-pointer whitespace-nowrap tabular-nums ${
-                filterMode === 'all'
-                  ? 'bg-white text-[#0B2C78]'
-                  : 'text-blue-100 hover:bg-white/10'
-              }`}
-            >
-              الكل ({secureContacts.length})
-            </button>
-            <button
-              type="button"
-              onClick={() => setFilterMode('missing_from_phone')}
-              className={`min-h-[34px] px-3 py-1 text-xs font-semibold rounded-lg transition-colors cursor-pointer whitespace-nowrap tabular-nums ${
-                filterMode === 'missing_from_phone'
-                  ? 'bg-white text-[#0B2C78]'
-                  : 'text-blue-100 hover:bg-white/10'
-              }`}
-            >
-              مفقودة من الهاتف ({missingEntries.length})
-            </button>
-            <button
-              type="button"
-              onClick={() => setFilterMode('favorites')}
-              className={`min-h-[34px] px-3 py-1 text-xs font-semibold rounded-lg transition-colors cursor-pointer whitespace-nowrap ${
-                filterMode === 'favorites'
-                  ? 'bg-white text-[#0B2C78]'
-                  : 'text-blue-100 hover:bg-white/10'
-              }`}
-            >
-              المفضلة
-            </button>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2 shrink-0">
-            {phoneContacts.length > 0 && (
+            <div className="flex items-center gap-0.5 shrink-0">
               <button
                 type="button"
-                onClick={() => {
-                  setPickerQuery('');
-                  setSelectedPickerIds(new Set());
-                  setPickerOpen(true);
-                }}
-                className="min-h-[36px] inline-flex items-center gap-1.5 px-3 py-1.5 bg-white/12 hover:bg-white/20 border border-white/20 text-white text-xs font-semibold rounded-xl cursor-pointer whitespace-nowrap"
+                onClick={() => setSearchActive(true)}
+                aria-label="بحث في الخزنة"
+                title="بحث"
+                className="w-10 h-10 rounded-full flex items-center justify-center text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
               >
-                <Smartphone className="w-3.5 h-3.5 text-emerald-300" />
-                <span>استيراد من دفتر الهاتف</span>
+                <Search className="w-5 h-5" />
               </button>
-            )}
 
-            <button
-              type="button"
-              onClick={onOpenEncryptedBackup}
-              className="min-h-[36px] inline-flex items-center gap-1.5 px-3 py-1.5 bg-white/12 hover:bg-white/20 border border-white/20 text-white text-xs font-semibold rounded-xl cursor-pointer whitespace-nowrap"
-            >
-              <Download className="w-3.5 h-3.5 text-amber-300" />
-              <span>تصدير مشفر منفصل</span>
-            </button>
+              <button
+                type="button"
+                onClick={openAddModal}
+                aria-label="إضافة للخزنة"
+                title="إضافة للخزنة"
+                className="w-10 h-10 rounded-full flex items-center justify-center text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+              >
+                <Plus className="w-5 h-5" />
+              </button>
+
+              <MoreOverflowMenu items={overflowItems} />
+            </div>
           </div>
-        </div>
-      </section>
+        )}
+      </header>
 
       {/* Rescue Alert Banner if contacts were wiped from regular phonebook */}
       {missingEntries.length > 0 && (
-        <section className="bg-amber-50 dark:bg-amber-950/50 border border-amber-200 dark:border-amber-800 rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <section className="bg-amber-50 dark:bg-amber-950/50 border border-amber-200 dark:border-amber-800 rounded-2xl p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
           <div className="space-y-0.5">
-            <h2 className="text-sm font-bold text-amber-950 dark:text-amber-200 tabular-nums">
+            <h2 className="text-xs sm:text-sm font-bold text-amber-950 dark:text-amber-200 tabular-nums">
               {missingEntries.length} جهة اتصال مفقودة من دفتر الهاتف — محفوظة بأمان هنا
             </h2>
-            <p className="text-xs text-amber-800 dark:text-amber-300">
-              لم تتأثر نسختها المعزولة داخل الخزنة. يمكنك نسخ الرقم أو استعادتها لدفتر الهاتف بضغطة واحدة.
+            <p className="text-[11px] text-amber-800 dark:text-amber-300">
+              يمكنك نسخ الرقم أو استعادتها لدفتر الهاتف بضغطة واحدة.
             </p>
           </div>
           <button
             type="button"
             onClick={() => onRestoreAllMissingToPhonebook(missingEntries)}
-            className="min-h-[42px] inline-flex items-center justify-center gap-1.5 px-4 py-2 bg-[#0B2C78] hover:bg-[#09235E] text-white text-xs font-bold rounded-xl transition-colors cursor-pointer whitespace-nowrap shrink-0"
+            className="min-h-[38px] inline-flex items-center justify-center gap-1.5 px-3.5 py-1.5 bg-[#0B2C78] hover:bg-[#09235E] text-white text-xs font-bold rounded-xl transition-colors cursor-pointer whitespace-nowrap shrink-0"
           >
-            <RotateCcw className="w-4 h-4" />
-            <span>استعادة المفقودة للهاتف ({missingEntries.length})</span>
+            <RotateCcw className="w-3.5 h-3.5" />
+            <span>استعادة المفقودة ({missingEntries.length})</span>
           </button>
         </section>
       )}
 
-      {/* Isolated Secure Contacts Grid */}
-      {filteredEntries.length === 0 ? (
-        <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl py-10 px-6 text-center space-y-4">
-          <div className="w-12 h-12 rounded-2xl bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-400 flex items-center justify-center mx-auto">
-            <ShieldCheck className="w-6 h-6" />
-          </div>
-          <div className="space-y-1.5 max-w-md mx-auto">
-            <h2 className="text-base font-bold text-slate-900 dark:text-slate-100">
-              {query.trim()
-                ? 'لا توجد نتائج مطابقة داخل الخزنة'
-                : filterMode === 'missing_from_phone'
-                ? 'جميع الأسماء الآمنة موجودة حالياً في دفتر الهاتف'
-                : 'خزنة جهات الاتصال الآمنة فارغة'}
-            </h2>
-            <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
-              هذا القسم معزول كلياً عن الإنترنت وعن تطبيقات الهاتف الأخرى؛ أي اسم تحفظه هنا لن يُحذف أو يتعدل عند حذف أو تعديل دفتر الهاتف العادي.
-            </p>
-          </div>
+      {/* Main Flat Secure List Container */}
+      <div className="bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-2xl overflow-hidden">
+        {/* Clean Underline Filter Tabs */}
+        <div
+          role="tablist"
+          aria-label="تصفية جهات الخزنة"
+          className="grid grid-cols-3 border-b border-slate-100 dark:border-slate-800"
+        >
+          <button
+            type="button"
+            role="tab"
+            aria-selected={filterMode === 'all'}
+            onClick={() => setFilterMode('all')}
+            className={`min-h-[40px] px-2 py-2 text-xs font-bold border-b-2 transition-colors cursor-pointer whitespace-nowrap tabular-nums ${
+              filterMode === 'all'
+                ? 'border-emerald-600 dark:border-emerald-400 text-emerald-700 dark:text-emerald-300'
+                : 'border-transparent text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
+            }`}
+          >
+            الكل ({secureContacts.length})
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={filterMode === 'missing_from_phone'}
+            onClick={() => setFilterMode('missing_from_phone')}
+            className={`min-h-[40px] px-2 py-2 text-xs font-bold border-b-2 transition-colors cursor-pointer whitespace-nowrap tabular-nums ${
+              filterMode === 'missing_from_phone'
+                ? 'border-emerald-600 dark:border-emerald-400 text-emerald-700 dark:text-emerald-300'
+                : 'border-transparent text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
+            }`}
+          >
+            مفقودة ({missingEntries.length})
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={filterMode === 'favorites'}
+            onClick={() => setFilterMode('favorites')}
+            className={`min-h-[40px] px-2 py-2 text-xs font-bold border-b-2 transition-colors cursor-pointer whitespace-nowrap ${
+              filterMode === 'favorites'
+                ? 'border-emerald-600 dark:border-emerald-400 text-emerald-700 dark:text-emerald-300'
+                : 'border-transparent text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
+            }`}
+          >
+            المفضلة
+          </button>
+        </div>
 
-          <div className="flex flex-wrap items-center justify-center gap-2.5">
-            <button
-              type="button"
-              onClick={openAddModal}
-              className="min-h-[44px] inline-flex items-center gap-2 px-5 py-2.5 bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold rounded-xl cursor-pointer"
-            >
-              <Plus className="w-4 h-4" />
-              <span>إضافة جهة اتصال للخزنة</span>
-            </button>
-
-            {phoneContacts.length > 0 && (
-              <button
-                type="button"
-                onClick={onCopyAllFromPhonebook}
-                className="min-h-[44px] inline-flex items-center gap-2 px-5 py-2.5 bg-[#0B2C78] hover:bg-[#09235E] text-white text-xs font-bold rounded-xl cursor-pointer"
-              >
-                <Smartphone className="w-4 h-4" />
-                <span>نسخ جميع أسماء الهاتف للخزنة</span>
-              </button>
-            )}
-          </div>
-        </section>
-      ) : (
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-          {filteredEntries.map(({ contact, inPhonebook }) => {
-            const primaryPhone = contact.phones[0] ?? '';
-            const nameCopied = copiedFeedbackKey === `name_${contact.id}`;
-            const phoneCopied = copiedFeedbackKey === `phone_${contact.id}`;
-
-            return (
-              <article
-                key={contact.id}
-                className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 space-y-3 hover:border-[#0B2C78]/35 dark:hover:border-blue-500/40 transition-colors"
-              >
-                <div className="flex items-start justify-between gap-3">
+        {/* Circular Select-All Dot Bar */}
+        {filteredEntries.length > 0 && (
+          <div className="px-3.5 py-2 border-b border-slate-100 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/70 space-y-2">
+            {(() => {
+              const allSelected =
+                filteredEntries.length > 0 &&
+                filteredEntries.every((e) => selectedIds.has(e.contact.id));
+              return (
+                <div className="flex flex-wrap items-center justify-between gap-2">
                   <button
                     type="button"
-                    onClick={() => setSelectedDetailId(contact.id)}
-                    className="flex items-start gap-3 text-right min-w-0 flex-1 cursor-pointer"
+                    onClick={() => {
+                      setConfirmBatchDeleteOpen(false);
+                      if (allSelected) {
+                        setSelectedIds(new Set());
+                      } else {
+                        setSelectionMode(true);
+                        setSelectedIds(new Set(filteredEntries.map((e) => e.contact.id)));
+                      }
+                    }}
+                    className="inline-flex items-center gap-2.5 min-h-[32px] text-xs font-semibold text-slate-600 dark:text-slate-300 cursor-pointer"
+                    aria-label="تحديد جميع جهات الاتصال الآمنة"
                   >
-                    <div className="pt-0.5 shrink-0">
-                      <ContactAvatar
-                        name={contact.name}
-                        photoUrl={contact.photoUrl}
-                        size="md"
-                      />
+                    <span
+                      className={`w-4.5 h-4.5 rounded-full border-2 flex items-center justify-center transition-colors shrink-0 ${
+                        allSelected
+                          ? 'bg-emerald-600 border-emerald-600 text-white'
+                          : selectedIds.size > 0
+                          ? 'border-emerald-600 dark:border-emerald-400 bg-white dark:bg-slate-900'
+                          : 'border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900'
+                      }`}
+                    >
+                      {allSelected ? (
+                        <Check className="w-2.5 h-2.5 stroke-[3]" />
+                      ) : selectedIds.size > 0 ? (
+                        <span className="w-2 h-2 rounded-full bg-emerald-600 dark:bg-emerald-400" />
+                      ) : null}
+                    </span>
+                    <span>
+                      {selectionMode
+                        ? allSelected
+                          ? `إلغاء تحديد الكل (${filteredEntries.length})`
+                          : `تحديد الكل (${filteredEntries.length})`
+                        : `تحديد الكل (${filteredEntries.length})`}
+                    </span>
+                  </button>
+
+                  {(selectionMode || selectedIds.size > 0) && (
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {selectedIds.size > 0 && (
+                        <span className="text-xs font-bold text-emerald-700 dark:text-emerald-300 tabular-nums px-1">
+                          {selectedIds.size} محدد
+                        </span>
+                      )}
+
+                      {onRestoreSelectedToPhonebook && selectedIds.size > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const selectedRecords = filteredEntries
+                              .map((e) => e.contact)
+                              .filter((c) => selectedIds.has(c.id));
+                            onRestoreSelectedToPhonebook(selectedRecords);
+                            exitSelectionMode();
+                          }}
+                          className="min-h-[32px] inline-flex items-center gap-1 px-2.5 py-1 bg-[#0B2C78] hover:bg-[#09235E] text-white text-xs font-semibold rounded-xl cursor-pointer whitespace-nowrap"
+                        >
+                          <RotateCcw className="w-3.5 h-3.5" />
+                          <span>استعادة</span>
+                        </button>
+                      )}
+
+                      {selectedIds.size > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => setConfirmBatchDeleteOpen((prev) => !prev)}
+                          className="min-h-[32px] inline-flex items-center gap-1 px-2.5 py-1 bg-red-600 hover:bg-red-700 text-white text-xs font-bold rounded-xl cursor-pointer whitespace-nowrap"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                          <span>حذف ({selectedIds.size})</span>
+                        </button>
+                      )}
+
+                      <button
+                        type="button"
+                        onClick={exitSelectionMode}
+                        className="min-h-[32px] px-2.5 py-1 bg-slate-200/80 dark:bg-slate-800 text-slate-700 dark:text-slate-300 text-xs font-semibold rounded-xl cursor-pointer"
+                      >
+                        إلغاء
+                      </button>
                     </div>
-                    <div className="min-w-0 flex-1 space-y-1">
-                      <div className="text-sm font-bold text-slate-900 dark:text-slate-100 truncate">
+                  )}
+                </div>
+              );
+            })()}
+
+            {confirmBatchDeleteOpen && selectedIds.size > 0 && (
+              <div className="bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-900 rounded-xl p-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                <span className="text-xs text-red-900 dark:text-red-200 font-medium">
+                  حذف {selectedIds.size} جهة اتصال نهائياً من خزنة «جهات الاتصال الآمنة»؟
+                </span>
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const ids = Array.from(selectedIds);
+                      if (onDeleteMultipleSecureContacts) {
+                        onDeleteMultipleSecureContacts(ids);
+                      } else {
+                        ids.forEach((id) => onDeleteSecureContact(id));
+                      }
+                      exitSelectionMode();
+                    }}
+                    className="min-h-[34px] px-3.5 py-1 bg-red-700 hover:bg-red-800 text-white text-xs font-bold rounded-xl cursor-pointer whitespace-nowrap"
+                  >
+                    نعم، احذف
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setConfirmBatchDeleteOpen(false)}
+                    className="min-h-[34px] px-3 py-1 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 text-xs font-semibold rounded-xl cursor-pointer"
+                  >
+                    تراجع
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Isolated Secure Contacts Flat List */}
+        {filteredEntries.length === 0 ? (
+          <div className="py-12 px-6 text-center space-y-4">
+            <div className="w-12 h-12 rounded-full bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-400 flex items-center justify-center mx-auto">
+              <ShieldCheck className="w-6 h-6" />
+            </div>
+            <div className="space-y-1.5 max-w-md mx-auto">
+              <h2 className="text-base font-bold text-slate-900 dark:text-slate-100">
+                {query.trim()
+                  ? 'لا توجد نتائج مطابقة داخل الخزنة'
+                  : filterMode === 'missing_from_phone'
+                  ? 'جميع الأسماء الآمنة موجودة حالياً في دفتر الهاتف'
+                  : 'خزنة جهات الاتصال الآمنة فارغة'}
+              </h2>
+              <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
+                هذا القسم معزول كلياً عن الإنترنت وعن تطبيقات الهاتف الأخرى؛ أي اسم تحفظه هنا لن يُحذف أو يتعدل عند حذف دفتر الهاتف العادي.
+              </p>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-center gap-2">
+              <button
+                type="button"
+                onClick={openAddModal}
+                className="min-h-[42px] inline-flex items-center gap-2 px-4 py-2 bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold rounded-xl cursor-pointer"
+              >
+                <Plus className="w-4 h-4" />
+                <span>إضافة للخزنة</span>
+              </button>
+
+              {onTriggerImportSecureVcf && (
+                <button
+                  type="button"
+                  onClick={onTriggerImportSecureVcf}
+                  className="min-h-[42px] inline-flex items-center gap-2 px-4 py-2 bg-amber-600 hover:bg-amber-500 text-white text-xs font-bold rounded-xl cursor-pointer"
+                >
+                  <Upload className="w-4 h-4" />
+                  <span>استيراد ملف (.vcf)</span>
+                </button>
+              )}
+
+              {phoneContacts.length > 0 && (
+                <button
+                  type="button"
+                  onClick={onCopyAllFromPhonebook}
+                  className="min-h-[42px] inline-flex items-center gap-2 px-4 py-2 bg-[#0B2C78] hover:bg-[#09235E] text-white text-xs font-bold rounded-xl cursor-pointer"
+                >
+                  <Smartphone className="w-4 h-4" />
+                  <span>نسخ أسماء الهاتف</span>
+                </button>
+              )}
+            </div>
+          </div>
+        ) : (
+          <div className="divide-y divide-slate-100 dark:divide-slate-800/80">
+            {filteredEntries.map(({ contact, inPhonebook }) => {
+              const primaryPhone = contact.phones[0] ?? '';
+              const phoneCopied = copiedFeedbackKey === `phone_${contact.id}`;
+              const isSelected = selectedIds.has(contact.id);
+
+              return (
+                <SwipeableContactRow
+                  key={contact.id}
+                  phoneNumber={primaryPhone || undefined}
+                  contactName={contact.name}
+                  disabled={selectionMode}
+                  onSwipeCall={(phone) => onLogCall?.(phone)}
+                  onLongPress={(x, y) => openActionMenuForContact(contact, x, y)}
+                >
+                  <article
+                    className={`px-3.5 py-2.5 flex items-center justify-between gap-2.5 transition-colors ${
+                      selectionMode && isSelected
+                        ? 'bg-emerald-50/80 dark:bg-emerald-950/45'
+                        : 'hover:bg-slate-50/80 dark:hover:bg-slate-800/50'
+                    }`}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (selectionMode) {
+                          toggleSelectId(contact.id);
+                        } else {
+                          setSelectedDetailId(contact.id);
+                        }
+                      }}
+                      className="flex items-center gap-3 text-right min-w-0 flex-1 cursor-pointer"
+                    >
+                    {selectionMode && (
+                      <span
+                        className={`w-5 h-5 rounded-full border-2 flex items-center justify-center transition-colors shrink-0 ${
+                          isSelected
+                            ? 'bg-emerald-600 border-emerald-600 text-white'
+                            : 'border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900'
+                        }`}
+                      >
+                        {isSelected && <Check className="w-3 h-3 stroke-[3]" />}
+                      </span>
+                    )}
+
+                    <ContactAvatar
+                      name={contact.name}
+                      photoUrl={contact.photoUrl}
+                      size="md"
+                    />
+
+                    <div className="min-w-0 flex-1 space-y-0.5">
+                      <div className="text-sm font-semibold text-slate-900 dark:text-slate-100 truncate">
                         {contact.name}
                       </div>
 
-                      {contact.phones.length > 0 ? (
-                        <div className="space-y-0.5">
-                          {contact.phones.map((phone, idx) => (
-                            <div
-                              key={`${contact.id}_sec_p_${idx}`}
-                              dir="ltr"
-                              className="font-mono text-xs text-slate-700 dark:text-slate-300 tabular-nums text-right truncate"
-                            >
-                              {phone}
-                            </div>
-                          ))}
+                      {primaryPhone ? (
+                        <div
+                          dir="ltr"
+                          className="font-mono text-xs text-slate-500 dark:text-slate-400 tabular-nums text-right truncate"
+                        >
+                          {primaryPhone}
+                          {contact.phones.length > 1 ? ` (+${contact.phones.length - 1})` : ''}
                         </div>
                       ) : (
                         <div className="text-xs text-slate-400 dark:text-slate-500">
@@ -541,90 +817,76 @@ export const SecureContactsScreen: React.FC<SecureContactsScreenProps> = ({
                         </div>
                       )}
 
-                      {/* Unboxed clean metadata (Zero-Pill) */}
-                      <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px] text-slate-500 dark:text-slate-400 pt-0.5">
+                      <div className="flex flex-wrap items-center gap-x-1.5 text-[11px] text-slate-500 dark:text-slate-400">
                         <span>{contact.category || 'عام'}</span>
                         <span aria-hidden="true">·</span>
                         <span
                           className={
                             inPhonebook
-                              ? 'text-emerald-700 dark:text-emerald-400 font-semibold'
+                              ? 'text-emerald-700 dark:text-emerald-400 font-medium'
                               : 'text-amber-700 dark:text-amber-400 font-semibold'
                           }
                         >
-                          {inPhonebook
-                            ? 'متزامنة بالخزنة'
-                            : 'مفقودة من الهاتف — محمية هنا'}
+                          {inPhonebook ? 'متزامنة بالخزنة' : 'مفقودة من الهاتف'}
                         </span>
                       </div>
                     </div>
                   </button>
 
-                  {primaryPhone && (
-                    <a
-                      href={`tel:${primaryPhone}`}
-                      onClick={() => onLogCall?.(primaryPhone)}
-                      title={`اتصال بـ ${contact.name}`}
-                      aria-label={`اتصال بـ ${contact.name}`}
-                      className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-xl text-emerald-600 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-950/60 transition-colors shrink-0"
-                    >
-                      <Phone className="w-4 h-4" />
-                    </a>
-                  )}
-                </div>
-
-                {/* Quick Rescue & Copy Toolbar */}
-                <div className="pt-2.5 border-t border-slate-100 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <button
-                      type="button"
-                      onClick={() => copyText(`name_${contact.id}`, contact.name)}
-                      className="min-h-[36px] inline-flex items-center gap-1 px-2.5 py-1.5 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-semibold rounded-xl cursor-pointer whitespace-nowrap"
-                    >
-                      {nameCopied ? (
-                        <Check className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
-                      ) : (
-                        <Copy className="w-3.5 h-3.5" />
+                  {!selectionMode && (
+                    <div className="flex items-center gap-0.5 shrink-0">
+                      {!inPhonebook && (
+                        <button
+                          type="button"
+                          onClick={() => onRestoreToPhonebook(contact)}
+                          title="استعادة لدفتر الهاتف"
+                          aria-label={`استعادة ${contact.name}`}
+                          className="w-9 h-9 flex items-center justify-center rounded-full text-[#0B2C78] dark:text-blue-300 hover:bg-blue-50 dark:hover:bg-slate-800 cursor-pointer"
+                        >
+                          <RotateCcw className="w-4 h-4" />
+                        </button>
                       )}
-                      <span>{nameCopied ? 'تم نسخ الاسم' : 'نسخ الاسم'}</span>
-                    </button>
 
-                    {primaryPhone && (
-                      <button
-                        type="button"
-                        onClick={() => copyText(`phone_${contact.id}`, primaryPhone)}
-                        className="min-h-[36px] inline-flex items-center gap-1 px-2.5 py-1.5 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-semibold rounded-xl cursor-pointer whitespace-nowrap"
-                      >
-                        {phoneCopied ? (
-                          <Check className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
-                        ) : (
-                          <Copy className="w-3.5 h-3.5" />
-                        )}
-                        <span>{phoneCopied ? 'تم نسخ الرقم' : 'نسخ الرقم'}</span>
-                      </button>
-                    )}
-                  </div>
+                      {primaryPhone && (
+                        <button
+                          type="button"
+                          onClick={() => copyText(`phone_${contact.id}`, primaryPhone)}
+                          title="نسخ الرقم"
+                          aria-label={`نسخ رقم ${contact.name}`}
+                          className="w-9 h-9 flex items-center justify-center rounded-full text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                        >
+                          {phoneCopied ? (
+                            <Check className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
+                          ) : (
+                            <Copy className="w-4 h-4" />
+                          )}
+                        </button>
+                      )}
 
-                  {!inPhonebook && (
-                    <button
-                      type="button"
-                      onClick={() => onRestoreToPhonebook(contact)}
-                      className="min-h-[36px] inline-flex items-center gap-1 px-3 py-1.5 bg-[#0B2C78] hover:bg-[#09235E] text-white text-xs font-semibold rounded-xl cursor-pointer whitespace-nowrap shrink-0"
-                    >
-                      <RotateCcw className="w-3.5 h-3.5" />
-                      <span>استعادة للهاتف</span>
-                    </button>
+                      {primaryPhone && (
+                        <a
+                          href={`tel:${primaryPhone}`}
+                          onClick={() => onLogCall?.(primaryPhone)}
+                          title={`اتصال بـ ${contact.name}`}
+                          aria-label={`اتصال بـ ${contact.name}`}
+                          className="w-9 h-9 flex items-center justify-center rounded-full text-emerald-600 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-950/60"
+                        >
+                          <Phone className="w-4 h-4" />
+                        </a>
+                      )}
+                    </div>
                   )}
-                </div>
-              </article>
-            );
-          })}
-        </div>
-      )}
+                </article>
+              </SwipeableContactRow>
+              );
+            })}
+          </div>
+        )}
+      </div>
 
       {/* Quiet Policy Footer Note */}
-      <p className="text-xs text-slate-500 dark:text-slate-400 text-center leading-relaxed px-2">
-        الخزنة الآمنة معزولة تماماً عن الشبكة ومزامنة Google: لا تُحذف ولا تتغير بياناتها عند حذف أو تعديل الأسماء في دفتر الهاتف العادي.
+      <p className="text-[11px] text-slate-400 dark:text-slate-500 text-center leading-relaxed px-2">
+        الخزنة الآمنة معزولة تماماً عن الشبكة ومزامنة Google: لا تُحذف بياناتها عند حذف الأسماء من دفتر الهاتف العادي.
       </p>
 
       {/* Secure Contact Detail & Full Rescue Modal */}
@@ -1115,6 +1377,18 @@ export const SecureContactsScreen: React.FC<SecureContactsScreenProps> = ({
           </div>
         </div>
       )}
+
+      <ContactActionPopup
+        target={popupTarget}
+        deleteConfirmLabel="حذف جهة الاتصال نهائياً من الخزنة الآمنة؟"
+        onClose={() => setPopupTarget(null)}
+        onSelect={enterSelectionWithId}
+        onDelete={(id) => onDeleteSecureContact(id)}
+        onEdit={(id) => {
+          const found = secureContacts.find((c) => c.id === id);
+          if (found) openEditModal(found);
+        }}
+      />
     </div>
   );
 };

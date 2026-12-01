@@ -3,7 +3,10 @@ package com.adnancall.app
 import android.Manifest
 import android.content.ContentProviderOperation
 import android.content.Context
+import android.content.pm.ApplicationInfo
+import android.content.pm.PackageInfo
 import android.content.pm.PackageManager
+import android.os.Build
 import android.provider.CallLog
 import android.provider.ContactsContract
 import android.security.keystore.KeyGenParameterSpec
@@ -714,15 +717,138 @@ object AdnanCallVaultStore {
 
         if (restoredNames.isNotEmpty()) {
             lastRestoreCompletedAtMs = System.currentTimeMillis()
+            val suspectWriteApps = getActiveWriteContactsAppNames(context)
+            val suspectSummary = if (suspectWriteApps.isNotEmpty()) {
+                " | تطبيقات تملك صلاحية التعديل/الحذف: ${suspectWriteApps.take(4).joinToString("، ")}"
+            } else {
+                ""
+            }
             appendEvent(
                 context,
                 "warning",
-                "استعادة تلقائية في الخلفية (${restoredNames.size})",
-                "تمت إعادة ${restoredNames.joinToString("، ")} إلى جهات اتصال الهاتف بعد رصد حذف خارجي.",
+                "رصد حذف واستعادة تلقائية (${restoredNames.size})",
+                "تمت إعادة ${restoredNames.joinToString("، ")} إلى جهات اتصال الهاتف بعد رصد حذف خارجي.$suspectSummary",
                 restoredNames.size
             )
         }
 
         return restoredNames
+    }
+
+    private fun getActiveWriteContactsAppNames(context: Context): List<String> {
+        val pm = context.packageManager
+        val selfPkg = context.packageName
+        val names = mutableListOf<String>()
+        val packages = getInstalledPackagesCompat(pm)
+        for (pkg in packages) {
+            if (pkg.packageName == selfPkg) continue
+            val appInfo = pkg.applicationInfo ?: continue
+            val isSystem = (appInfo.flags and ApplicationInfo.FLAG_SYSTEM) != 0
+            if (isSystem) continue
+            val req = pkg.requestedPermissions ?: continue
+            if (!req.contains(Manifest.permission.WRITE_CONTACTS)) continue
+            if (pm.checkPermission(Manifest.permission.WRITE_CONTACTS, pkg.packageName) == PackageManager.PERMISSION_GRANTED) {
+                val label = pm.getApplicationLabel(appInfo).toString().trim()
+                if (label.isNotEmpty()) names.add(label)
+            }
+        }
+        return names
+    }
+
+    private fun getInstalledPackagesCompat(pm: PackageManager): List<PackageInfo> {
+        return try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                pm.getInstalledPackages(PackageManager.PackageInfoFlags.of(PackageManager.GET_PERMISSIONS.toLong()))
+            } else {
+                @Suppress("DEPRECATION")
+                pm.getInstalledPackages(PackageManager.GET_PERMISSIONS)
+            }
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    fun scanInstalledContactsApps(context: Context): JSONArray {
+        val pm = context.packageManager
+        val selfPkg = context.packageName
+        val packages = getInstalledPackagesCompat(pm)
+        val list = mutableListOf<Pair<Int, JSONObject>>()
+
+        for (pkg in packages) {
+            val pkgName = pkg.packageName ?: continue
+            if (pkgName == selfPkg) continue
+            val requested = pkg.requestedPermissions ?: continue
+            val asksRead = requested.contains(Manifest.permission.READ_CONTACTS)
+            val asksWrite = requested.contains(Manifest.permission.WRITE_CONTACTS)
+            if (!asksRead && !asksWrite) continue
+
+            val appInfo = pkg.applicationInfo ?: continue
+            val isSystem = (appInfo.flags and ApplicationInfo.FLAG_SYSTEM) != 0
+            val readGranted = asksRead && pm.checkPermission(Manifest.permission.READ_CONTACTS, pkgName) == PackageManager.PERMISSION_GRANTED
+            val writeGranted = asksWrite && pm.checkPermission(Manifest.permission.WRITE_CONTACTS, pkgName) == PackageManager.PERMISSION_GRANTED
+            val internetDeclared = requested.contains(Manifest.permission.INTERNET)
+            val bootDeclared = requested.contains(Manifest.permission.RECEIVE_BOOT_COMPLETED)
+
+            val osContactsGranted = readGranted || writeGranted
+            val permsArr = JSONArray().apply {
+                if (asksRead) put("READ_CONTACTS")
+                if (asksWrite) put("WRITE_CONTACTS")
+                if (internetDeclared) put("INTERNET")
+                if (bootDeclared) put("BOOT_COMPLETED")
+            }
+
+            val riskLevel = when {
+                asksWrite && internetDeclared && !isSystem -> "high"
+                asksRead && internetDeclared && !isSystem -> "medium"
+                else -> "low"
+            }
+
+            val appLabel = try {
+                pm.getApplicationLabel(appInfo).toString().trim().ifEmpty { pkgName }
+            } catch (_: Exception) {
+                pkgName
+            }
+
+            val note = when {
+                !osContactsGranted -> "إذن جهات الاتصال مقيّد ومغلق حالياً في إعدادات النظام."
+                asksWrite && internetDeclared -> "يملك صلاحية القراءة والتعديل/الحذف مع اتصال بالإنترنت."
+                asksRead && internetDeclared -> "يملك صلاحية قراءة جهات الاتصال والوصول للشبكة."
+                else -> "صلاحية محلية دون اتصال بالشبكة."
+            }
+
+            val lastUpdatedLabel = try {
+                val sdf = SimpleDateFormat("yyyy/MM/dd", Locale.US)
+                "تحديث: ${sdf.format(Date(pkg.lastUpdateTime))}"
+            } catch (_: Exception) {
+                "مثبّت على الجهاز"
+            }
+
+            val obj = JSONObject().apply {
+                put("packageId", pkgName)
+                put("appName", appLabel)
+                put("permissions", permsArr)
+                put("riskLevel", riskLevel)
+                put("lastAccessed", lastUpdatedLabel)
+                put("revoked", !osContactsGranted)
+                put("isSystemApp", isSystem)
+                put("osContactsGranted", osContactsGranted)
+                put("note", note)
+            }
+
+            val sortPriority = when {
+                !isSystem && asksWrite && osContactsGranted -> 0
+                !isSystem && osContactsGranted -> 1
+                !isSystem -> 2
+                else -> 3
+            }
+            list.add(sortPriority to obj)
+        }
+
+        list.sortBy { it.first }
+        val result = JSONArray()
+        for ((_, item) in list.take(120)) {
+            result.put(item)
+        }
+        return result
     }
 }

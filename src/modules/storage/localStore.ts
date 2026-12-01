@@ -67,6 +67,7 @@ export const STORAGE_KEYS = {
   apps: 'adnan_call_apps_v2',
   autoRestore: 'adnan_call_auto_restore_v2',
   autoBackup: 'adnan_call_auto_backup_v2',
+  autoBackupSchedule: 'adnan_call_auto_backup_schedule_v1',
   backups: 'adnan_call_backups_v2',
   mergeUndo: 'adnan_call_merge_undo_v2',
   pinLock: 'adnan_call_pin_lock_v2',

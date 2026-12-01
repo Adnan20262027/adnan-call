@@ -20,7 +20,18 @@ import {
   INITIAL_CONTACTS,
   INITIAL_WATCHDOG_EVENTS,
 } from './data/sampleContacts';
-import { createEncryptedLocalBackup } from './modules/backup/backupService';
+import {
+  createDefaultAutoBackupSchedule,
+  isChannelBackupDue,
+  isValidAutoBackupScheduleState,
+  markChannelRunCompleted,
+  updateChannelSchedule,
+} from './modules/backup/autoBackupScheduler';
+import {
+  createEncryptedLocalBackup,
+  exportEncryptedBackupToDevice,
+  shareEncryptedBackupByEmail,
+} from './modules/backup/backupService';
 import {
   ContactInput,
   ContactSortMode,
@@ -43,11 +54,14 @@ import {
 import {
   checkNativePermissions,
   deleteContactFromAndroidDevice,
+  fetchNativeWatchdogEvents,
   fetchRealDeviceCallLogs,
   fetchRealDeviceContacts,
+  getInstalledContactsAppsNative,
   isAndroidNativeApp,
   loadIsolatedSecureVaultNative,
   NativePermissionStatus,
+  openAppPermissionSettingsNative,
   requestNativePermissions,
   saveContactToAndroidDevice,
   saveIsolatedSecureVaultNative,
@@ -60,7 +74,11 @@ import {
   createWatchdogEvent,
   simulateExternalDeletion,
 } from './modules/protection/watchdogService';
-import { toggleSimulatedAppRevoke } from './modules/security/permissionAuditService';
+import {
+  mergeNativeInstalledAppsAudit,
+  resolveAppTrustStatus,
+  setAppTrustPolicy,
+} from './modules/security/permissionAuditService';
 import {
   BrowserLocalStorageAdapter,
   clearAllPhantomStorage,
@@ -79,6 +97,10 @@ import { SortFilterModal } from './modules/ui/SortFilterModal';
 import {
   AppNavigationTarget,
   AppPermissionAudit,
+  AppTrustPolicy,
+  AutoBackupChannelConfig,
+  AutoBackupChannelId,
+  AutoBackupScheduleState,
   CallLogDirection,
   CallLogEntry,
   ContactRecord,
@@ -93,7 +115,7 @@ import {
   WatchdogEvent,
 } from './types/contacts';
 import { getPhoneComparisonKey, normalizeText } from './utils/arabicNormalize';
-import { exportToVcf, parseVcf } from './utils/vcfCodec';
+import { exportToVcf, parseVcf, readVcfOrBackupFile } from './utils/vcfCodec';
 
 const storage = new BrowserLocalStorageAdapter();
 
@@ -209,6 +231,15 @@ export default function App() {
   const [autoBackup, setAutoBackup] = useState<boolean>(() =>
     safeReadJson(storage, STORAGE_KEYS.autoBackup, false)
   );
+  const [autoBackupSchedule, setAutoBackupSchedule] =
+    useState<AutoBackupScheduleState>(() =>
+      safeReadJson(
+        storage,
+        STORAGE_KEYS.autoBackupSchedule,
+        createDefaultAutoBackupSchedule(),
+        isValidAutoBackupScheduleState
+      )
+    );
   const [backups, setBackups] = useState<LocalBackupEntry[]>(() =>
     safeReadJson(storage, STORAGE_KEYS.backups, [], Array.isArray)
   );
@@ -231,6 +262,7 @@ export default function App() {
   const [nativePermissions, setNativePermissions] =
     useState<NativePermissionStatus | null>(null);
   const [syncingNative, setSyncingNative] = useState(false);
+  const [scanningApps, setScanningApps] = useState(false);
 
   const [sortMode, setSortMode] = useState<ContactSortMode>('alpha_asc');
   const [favoritesOnly, setFavoritesOnly] = useState(false);
@@ -272,6 +304,7 @@ export default function App() {
   }, [darkMode]);
 
   const vcfInputRef = useRef<HTMLInputElement | null>(null);
+  const secureVcfInputRef = useRef<HTMLInputElement | null>(null);
   const contactsRef = useRef(contacts);
   contactsRef.current = contacts;
   const secureContactsRef = useRef(secureContacts);
@@ -314,6 +347,10 @@ export default function App() {
   }, [autoBackup]);
 
   useEffect(() => {
+    safeWriteJson(storage, STORAGE_KEYS.autoBackupSchedule, autoBackupSchedule);
+  }, [autoBackupSchedule]);
+
+  useEffect(() => {
     safeWriteJson(storage, STORAGE_KEYS.backups, backups);
   }, [backups]);
 
@@ -346,6 +383,56 @@ export default function App() {
     }, 1200);
     return () => window.clearTimeout(timer);
   }, [contacts, autoBackup]);
+
+  const autoBackupScheduleRef = useRef(autoBackupSchedule);
+  autoBackupScheduleRef.current = autoBackupSchedule;
+
+  useEffect(() => {
+    let running = false;
+    const checkDueBackups = async () => {
+      if (running) return;
+      const currentSchedule = autoBackupScheduleRef.current;
+      const currentContacts = contactsRef.current;
+      if (currentContacts.length === 0) return;
+
+      running = true;
+      try {
+        const nowMs = Date.now();
+        if (isChannelBackupDue(currentSchedule.localStorageDevice, nowMs)) {
+          const entry = await createEncryptedLocalBackup({
+            contacts: currentContacts,
+            passphrase: 'auto_local_vault_key',
+            trigger: 'auto',
+            label: `نسخة تلقائية مجدولة للهاتف (${currentContacts.length} جهة)`,
+          });
+          setBackups((prev) => [entry, ...prev.slice(0, 19)]);
+          const completedAt = new Date().toISOString();
+          setAutoBackupSchedule((prev) =>
+            markChannelRunCompleted(prev, 'localStorageDevice', completedAt)
+          );
+          setStatusBanner({
+            tone: 'info',
+            text: 'تم إنشاء النسخة الاحتياطية التلقائية المجدولة للهاتف بنجاح.',
+          });
+        } else if (isChannelBackupDue(currentSchedule.email, nowMs)) {
+          setStatusBanner({
+            tone: 'info',
+            text: 'حان موعد النسخة الاحتياطية المجدولة للبريد الإلكتروني. افتح الإعدادات ← نسخة احتياطية تلقائية لتأكيد الإرسال.',
+          });
+        }
+      } catch {
+        // Ignore scheduled local backup errors cleanly
+      } finally {
+        running = false;
+      }
+    };
+
+    void checkDueBackups();
+    const intervalId = window.setInterval(() => {
+      void checkDueBackups();
+    }, 60_000);
+    return () => window.clearInterval(intervalId);
+  }, []);
 
   const syncWithAndroidDevice = async (requestIfMissing: boolean) => {
     if (!isNativeAndroid || syncingNative) return;
@@ -423,9 +510,44 @@ export default function App() {
     }
   };
 
+  const scanNativeContactsApps = async (showNotice = false) => {
+    if (!isNativeAndroid || scanningApps) return;
+    setScanningApps(true);
+    try {
+      const [scanned, nativeEvents] = await Promise.all([
+        getInstalledContactsAppsNative(),
+        fetchNativeWatchdogEvents(),
+      ]);
+      if (scanned.length > 0) {
+        setApps((prev) => mergeNativeInstalledAppsAudit(prev, scanned));
+        if (showNotice) {
+          setStatusBanner({
+            tone: 'info',
+            text: `تم فحص ${scanned.length} تطبيق مثبّت يطلب صلاحية الوصول إلى جهات الاتصال.`,
+          });
+        }
+      }
+      if (nativeEvents.length > 0) {
+        setEvents((prev) => {
+          const seen = new Set(prev.map((e) => e.id));
+          const merged = [...nativeEvents.filter((e) => !seen.has(e.id)), ...prev];
+          return merged
+            .sort(
+              (a, b) =>
+                new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime()
+            )
+            .slice(0, 60);
+        });
+      }
+    } finally {
+      setScanningApps(false);
+    }
+  };
+
   useEffect(() => {
     if (!isNativeAndroid) return;
     void syncWithAndroidDevice(false);
+    void scanNativeContactsApps(false);
     const subPromise = subscribeWatchdogRestored((payload) => {
       const namesLabel =
         payload.names.length > 0 ? payload.names.join('، ') : 'جهات اتصال محمية';
@@ -442,7 +564,15 @@ export default function App() {
       });
     });
 
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        void scanNativeContactsApps(false);
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibility);
+
     return () => {
+      document.removeEventListener('visibilitychange', handleVisibility);
       void subPromise?.then((handle) => handle.remove());
     };
   }, [isNativeAndroid]);
@@ -496,7 +626,12 @@ export default function App() {
     [contacts]
   );
   const highRiskAppsCount = useMemo(
-    () => apps.filter((a) => a.riskLevel === 'high' && !a.revoked).length,
+    () =>
+      apps.filter(
+        (a) =>
+          resolveAppTrustStatus(a) === 'unreviewed' &&
+          (a.riskLevel === 'high' || a.permissions.includes('WRITE_CONTACTS'))
+      ).length,
     [apps]
   );
   const lastBackupDate = backups[0]?.createdAt ?? vaultSnapshot?.savedAt ?? null;
@@ -803,6 +938,29 @@ export default function App() {
     });
   };
 
+  const handleRestoreSelectedFromSecureVault = (
+    selected: SecureContactRecord[]
+  ) => {
+    if (selected.length === 0) return;
+    handleRestoreAllMissingFromSecureVault(selected);
+  };
+
+  const handleDeleteMultipleSecureContacts = (ids: string[]) => {
+    if (ids.length === 0) return;
+    const idSet = new Set(ids);
+    setSecureContacts((prev) => prev.filter((sc) => !idSet.has(sc.id)));
+    logEvent(
+      'info',
+      `حذف ${ids.length} جهة اتصال من الخزنة الآمنة`,
+      'تم الحذف بموافقة المستخدم الصريحة من وضع التحديد المتعدد.',
+      ids.length
+    );
+    setStatusBanner({
+      tone: 'info',
+      text: `تم حذف ${ids.length} جهة اتصال من خزنة «جهات الاتصال الآمنة».`,
+    });
+  };
+
   const handleUpdateContact = (id: string, patch: Partial<ContactInput>) => {
     const existing = contacts.find((c) => c.id === id);
     const updated = existing ? updateContactRecord(existing, patch) : null;
@@ -884,9 +1042,13 @@ export default function App() {
       return;
     }
 
-    setContacts((prev) => prev.filter((c) => c.id !== id));
+    const nextContacts = contacts.filter((c) => c.id !== id);
+    setContacts(nextContacts);
     if (isNativeAndroid) {
-      void deleteContactFromAndroidDevice(target);
+      void (async () => {
+        await syncNativeProtectedVault(nextContacts, autoRestoreRef.current);
+        await deleteContactFromAndroidDevice(target);
+      })();
     }
     setDeletedBin((prev) => [
       {
@@ -906,6 +1068,54 @@ export default function App() {
     setStatusBanner({
       tone: 'info',
       text: `تم نقل "${target.name}" إلى سلة الحماية داخل الخزنة.`,
+    });
+  };
+
+  const handleDeleteMultipleContacts = (ids: string[]) => {
+    if (ids.length === 0) return;
+    const idSet = new Set(ids);
+    const targets = contacts.filter((c) => idSet.has(c.id));
+    if (targets.length === 0) return;
+
+    const nextContacts = contacts.filter((c) => !idSet.has(c.id));
+    setContacts(nextContacts);
+
+    if (isNativeAndroid) {
+      void (async () => {
+        // Update native vault FIRST so background Watchdog never re-adds user-deleted contacts
+        await syncNativeProtectedVault(nextContacts, autoRestoreRef.current);
+        for (const t of targets) {
+          await deleteContactFromAndroidDevice(t);
+        }
+      })();
+    }
+
+    const now = new Date().toISOString();
+    setDeletedBin((prev) => [
+      ...targets.map((target) => ({
+        contact: target,
+        deletedAt: now,
+        detectedSource: 'حذف جماعي بموافقة المستخدم',
+        reason: 'نقل إلى سلة الحماية',
+        restored: false,
+      })),
+      ...prev.filter((d) => !idSet.has(d.contact.id)),
+    ]);
+
+    if (selectedContactId && idSet.has(selectedContactId)) {
+      setSelectedContactId(null);
+      setActiveTab(detailsReturnTab);
+    }
+
+    logEvent(
+      'info',
+      `حذف محدد لـ ${targets.length} جهة اتصال`,
+      'تم نقلها لسلة الحماية دون مساس بنسخ «جهات الاتصال الآمنة».',
+      targets.length
+    );
+    setStatusBanner({
+      tone: 'info',
+      text: `تم حذف ${targets.length} جهة اتصال ونقلها لسلة الحماية (النسخ في «الآمنة» بقيت سليمة).`,
     });
   };
 
@@ -1083,6 +1293,57 @@ export default function App() {
     return entry;
   };
 
+  const handleUpdateAutoBackupScheduleChannel = (
+    channelId: AutoBackupChannelId,
+    patch: Partial<AutoBackupChannelConfig>
+  ) => {
+    setAutoBackupSchedule((prev) => updateChannelSchedule(prev, channelId, patch));
+  };
+
+  const handleRunScheduledBackupChannel = async (
+    channelId: AutoBackupChannelId,
+    recipientOverride?: string
+  ) => {
+    if (channelId === 'googleDrive') {
+      throw new Error(
+        'ربط Google Drive لم يكتمل بعد على مشروع السحابة المحدد.'
+      );
+    }
+
+    const entry = await createEncryptedLocalBackup({
+      contacts,
+      passphrase: 'auto_local_vault_key',
+      trigger: 'auto',
+      label:
+        channelId === 'localStorageDevice'
+          ? `نسخة مجدولة للتخزين الداخلي (${contacts.length} جهة)`
+          : `نسخة مجدولة للبريد الإلكتروني (${contacts.length} جهة)`,
+    });
+    setBackups((prev) => [entry, ...prev.slice(0, 19)]);
+
+    if (channelId === 'localStorageDevice') {
+      await exportEncryptedBackupToDevice(entry);
+    } else if (channelId === 'email') {
+      await shareEncryptedBackupByEmail({
+        entry,
+        recipientEmail: recipientOverride,
+      });
+    }
+
+    const completedAt = new Date().toISOString();
+    setAutoBackupSchedule((prev) =>
+      markChannelRunCompleted(prev, channelId, completedAt)
+    );
+    logEvent(
+      'info',
+      channelId === 'localStorageDevice'
+        ? 'تنفيذ النسخة المجدولة للتخزين الداخلي'
+        : 'تجهيز النسخة المجدولة للبريد الإلكتروني',
+      `تم إنشاء ملف النسخة المشفرة لـ ${entry.contactCount} جهة اتصال وتحديث الموعد القادم.`,
+      entry.contactCount
+    );
+  };
+
   const handleSaveVaultSnapshot = () => {
     const snap = {
       savedAt: new Date().toISOString(),
@@ -1105,31 +1366,87 @@ export default function App() {
     const file = e.target.files?.[0];
     if (!file) return;
     try {
-      const content = await file.text();
+      const content = await readVcfOrBackupFile(file);
       const parsed = parseVcf(content);
       if (parsed.length === 0) {
         setStatusBanner({
           tone: 'warning',
-          text: 'ملف VCF تالف أو لا يحتوي على جهات اتصال صالحة.',
+          text: 'لم يتم العثور على جهات اتصال صالحة في الملف. إذا كان ملفاً مشفراً (.pbvault.json)، استرده من الضبط ← النسخ الاحتياطي.',
         });
         return;
       }
       setContacts((prev) => [...parsed, ...prev]);
+      if (isNativeAndroid) {
+        void (async () => {
+          for (const rec of parsed.slice(0, 120)) {
+            await saveContactToAndroidDevice(rec);
+          }
+        })();
+      }
       logEvent(
         'info',
-        `استيراد ملف VCF (${parsed.length} جهة)`,
-        `تمت قراءة "${file.name}" وحفظ البطاقات محلياً.`,
+        `استيراد ملف من الذاكرة (${parsed.length} جهة)`,
+        `تمت قراءة "${file.name}" وحفظ البطاقات في جهات الاتصال.`,
         parsed.length
       );
       setStatusBanner({
         tone: 'info',
-        text: `تم استيراد ${parsed.length} جهة اتصال من "${file.name}".`,
+        text: `تم استيراد ${parsed.length} جهة اتصال من "${file.name}" بنجاح.`,
       });
       setActiveTab('home');
     } catch {
       setStatusBanner({
         tone: 'warning',
-        text: 'تعذر قراءة ملف VCF. تأكد من سلامة الملف.',
+        text: 'تعذر قراءة الملف من الذاكرة الداخلية. تأكد أن الملف بصيغة .vcf صالحة.',
+      });
+    } finally {
+      e.target.value = '';
+    }
+  };
+
+  const handleImportVcfToSecureVault = async (
+    e: React.ChangeEvent<HTMLInputElement>
+  ) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      const content = await readVcfOrBackupFile(file);
+      const parsed = parseVcf(content);
+      if (parsed.length === 0) {
+        setStatusBanner({
+          tone: 'warning',
+          text: 'لم يتم العثور على جهات اتصال صالحة داخل الملف المحدد (.vcf).',
+        });
+        return;
+      }
+      const res = copyContactsToIsolatedVault({
+        phoneContacts: parsed,
+        existingSecure: secureContacts,
+        origin: 'copied_from_phone',
+      });
+      if (res.addedCount === 0) {
+        setStatusBanner({
+          tone: 'info',
+          text: 'كافة الأسماء الموجودة في الملف محفوظة مسبقاً داخل الخزنة الآمنة.',
+        });
+        return;
+      }
+      setSecureContacts(res.nextSecure);
+      logEvent(
+        'info',
+        `استيراد ملف للخزنة الآمنة (${res.addedCount} جهة)`,
+        `تم استيراد الأسماء مباشرة إلى الخزنة المعزولة من "${file.name}".`,
+        res.addedCount
+      );
+      setStatusBanner({
+        tone: 'info',
+        text: `تم استيراد ${res.addedCount} جهة اتصال من "${file.name}" إلى جهات الاتصال الآمنة مباشرة.`,
+      });
+      setActiveTab('secure');
+    } catch {
+      setStatusBanner({
+        tone: 'warning',
+        text: 'تعذر قراءة الملف من الذاكرة الداخلية. تأكد من اختيار ملف .vcf صالح.',
       });
     } finally {
       e.target.value = '';
@@ -1153,18 +1470,65 @@ export default function App() {
     });
   };
 
-  const handleToggleAppRevoke = (packageId: string) => {
-    const { nextApps, target } = toggleSimulatedAppRevoke(apps, packageId);
+  const handleSetAppTrustPolicy = (packageId: string, policy: AppTrustPolicy) => {
+    const { nextApps, target } = setAppTrustPolicy(apps, packageId, policy);
     if (!target) return;
     setApps(nextApps);
-    logEvent(
-      target.revoked ? 'info' : 'warning',
-      target.revoked
-        ? `محاكاة مراجعة صلاحية ${target.appName}`
-        : `إعادة صلاحية ${target.appName} (محاكاة)`,
-      'تحديث في جدول فحص الصلاحيات المحاكى.',
-      1
-    );
+
+    if (policy === 'trusted') {
+      logEvent(
+        'info',
+        `منح ثقة لتطبيق: ${target.appName}`,
+        'تم اعتماد التطبيق كمصدر موثوق ومسموح له بالوصول إلى جهات الاتصال.',
+        1
+      );
+      setStatusBanner({
+        tone: 'info',
+        text: `تم منح الثقة لتطبيق "${target.appName}" بنجاح.`,
+      });
+    } else if (policy === 'restricted') {
+      logEvent(
+        'warning',
+        `تقييد وحجب تطبيق: ${target.appName}`,
+        'تم تقييد التطبيق وحجبه عن المزامنة؛ يمكنك إغلاق إذن جهات الاتصال نهائياً من إعدادات أندرويد.',
+        1
+      );
+      setStatusBanner({
+        tone: 'warning',
+        text: isNativeAndroid
+          ? `تم تقييد "${target.appName}". اضغط «إغلاق الإذن في أندرويد» لسحب صلاحية النظام نهائياً.`
+          : `تم تقييد وحجب "${target.appName}" في سياسة الخزنة الأمنية.`,
+      });
+    } else {
+      logEvent(
+        'info',
+        `إعادة "${target.appName}" لقائمة المراجعة`,
+        'تمت إزالة التصنيف السابق لإعادة تقييم صلاحيات التطبيق.',
+        1
+      );
+      setStatusBanner({
+        tone: 'info',
+        text: `تمت إعادة "${target.appName}" إلى قائمة المراجعة.`,
+      });
+    }
+  };
+
+  const handleOpenAndroidAppSettings = async (packageId: string) => {
+    if (isNativeAndroid) {
+      const opened = await openAppPermissionSettingsNative(packageId);
+      if (!opened) {
+        setStatusBanner({
+          tone: 'warning',
+          text: 'تعذر فتح شاشة إعدادات التطبيق تلقائياً. افتح الإعدادات ← التطبيقات ← الأذونات.',
+        });
+      }
+      return;
+    }
+    const targetApp = apps.find((a) => a.packageId === packageId);
+    setStatusBanner({
+      tone: 'info',
+      text: `في نسخة APK على هاتف أندرويد، يفتح هذا الزر مباشرة صفحة أذونات "${targetApp?.appName ?? packageId}" لإغلاق إذن جهات الاتصال فوراً.`,
+    });
   };
 
   const handleLogCall = (
@@ -1298,6 +1662,18 @@ export default function App() {
 
   const isContactsView = activeTab === 'home' || activeTab === 'contacts';
   const isSettingsSection = activeTab === 'settings' && !selectedContact;
+  const isPrimaryMobileScreen =
+    !selectedContact &&
+    (activeTab === 'home' ||
+      activeTab === 'secure' ||
+      activeTab === 'favorites' ||
+      activeTab === 'call_log' ||
+      activeTab === 'dialer');
+  const showDialerFab =
+    !selectedContact &&
+    activeTab !== 'dialer' &&
+    activeTab !== 'settings' &&
+    activeTab !== 'contacts';
 
   const openMoreSettingsHub = () => {
     if (
@@ -1317,17 +1693,28 @@ export default function App() {
 
   return (
     <div className="min-h-screen bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex flex-col transition-colors duration-200">
-      {/* Hidden VCF file input triggered from Settings / Backup */}
+      {/* Hidden VCF file inputs for internal storage import (Phonebook & Isolated Secure Vault) */}
       <input
         ref={vcfInputRef}
         type="file"
-        accept=".vcf,text/vcard"
+        accept=".vcf,.pbvault,.json,text/x-vcard,text/vcard,application/vcard,application/json,text/plain,*/*"
         onChange={handleImportVcf}
         className="hidden"
       />
+      <input
+        ref={secureVcfInputRef}
+        type="file"
+        accept=".vcf,text/x-vcard,text/vcard,application/vcard,text/plain,*/*"
+        onChange={handleImportVcfToSecureVault}
+        className="hidden"
+      />
 
-      {/* Top Bar — Right Corner: الضبط | Center: Brand + 3 Primary Tabs | Left: Single Add CTA */}
-      <header className="bg-[#0B2C78] text-white sticky top-0 z-30 border-b border-[#09235E]">
+      {/* Top Bar — Shown on Desktop (md+) or on Sub-Screens (Settings / Contact Detail / Form) so Mobile Primary Screens stay ultra-clean */}
+      <header
+        className={`bg-[#0B2C78] text-white sticky top-0 z-30 border-b border-[#09235E] ${
+          isPrimaryMobileScreen ? 'hidden md:block' : ''
+        }`}
+      >
         <div className="max-w-6xl mx-auto px-3 sm:px-6 h-14 flex items-center justify-between gap-2 sm:gap-6">
           {/* Top-Right Corner (RTL Start): الضبط + Brand */}
           <div className="flex items-center gap-2 sm:gap-4 shrink-0">
@@ -1456,7 +1843,7 @@ export default function App() {
       </header>
 
       {/* Main Content */}
-      <main className="flex-1 max-w-6xl w-full mx-auto px-4 sm:px-6 py-5 pb-20 md:pb-8 space-y-4">
+      <main className="flex-1 max-w-6xl w-full mx-auto px-3 sm:px-6 py-3 sm:py-5 pb-28 md:pb-8 space-y-3">
         {/* Status Toast Banner (only when triggered by an action) */}
         {statusBanner && (
           <div
@@ -1540,15 +1927,28 @@ export default function App() {
                 withPhotoOnly={withPhotoOnly}
                 isNativeAndroid={isNativeAndroid}
                 syncingNative={syncingNative}
+                downloadingZip={downloadingZip}
                 onSyncNativeDevice={() => void syncWithAndroidDevice(true)}
                 onTriggerImportVcf={() => vcfInputRef.current?.click()}
+                onExportVcf={handleExportVcf}
+                onDownloadProjectZip={handleDownloadProjectZip}
+                onOpenSettings={openMoreSettingsHub}
                 onLoadDemoData={handleLoadDemoData}
                 onOpenAddContact={openAddContactScreen}
                 onOpenSortModal={() => setSortModalOpen(true)}
                 onSelectContactForEdit={(contactId) =>
                   openContactDetails(contactId, 'home')
                 }
+                onEditContact={(contactId) => {
+                  setSelectedContactId(null);
+                  setReturnToDetailsId(null);
+                  setPendingEditId(contactId);
+                  setActiveTab('contacts');
+                }}
+                onDeleteContacts={handleDeleteMultipleContacts}
+                onCopySelectedToSecureVault={handleCopySelectedToSecureVault}
                 onLogCall={(phone) => handleLogCall(phone, 'outgoing')}
+                onNotify={(text) => setStatusBanner({ tone: 'info', text })}
               />
             )}
 
@@ -1591,6 +1991,7 @@ export default function App() {
                 onAddContactWithMode={handleAddContactWithMode}
                 onUpdateContact={handleUpdateContact}
                 onDeleteContact={handleDeleteContact}
+                onDeleteMultipleContacts={handleDeleteMultipleContacts}
                 onLogCall={(phone) => handleLogCall(phone, 'outgoing')}
               />
             )}
@@ -1606,10 +2007,13 @@ export default function App() {
                 onAddSecureOnly={handleAddSecureOnly}
                 onUpdateSecureContact={handleUpdateSecureContact}
                 onDeleteSecureContact={handleDeleteSecureContact}
+                onDeleteMultipleSecureContacts={handleDeleteMultipleSecureContacts}
                 onRestoreToPhonebook={handleRestoreFromSecureVault}
+                onRestoreSelectedToPhonebook={handleRestoreSelectedFromSecureVault}
                 onRestoreAllMissingToPhonebook={handleRestoreAllMissingFromSecureVault}
                 onCopySelectedFromPhonebook={handleCopySelectedToSecureVault}
                 onCopyAllFromPhonebook={handleCopyAllToSecureVault}
+                onTriggerImportSecureVcf={() => secureVcfInputRef.current?.click()}
                 onOpenEncryptedBackup={() => {
                   setSettingsSubScreen('backup');
                   setActiveTab('settings');
@@ -1736,6 +2140,9 @@ export default function App() {
                 backups={backups}
                 autoBackup={autoBackup}
                 onToggleAutoBackup={() => setAutoBackup((prev) => !prev)}
+                autoBackupSchedule={autoBackupSchedule}
+                onUpdateAutoBackupScheduleChannel={handleUpdateAutoBackupScheduleChannel}
+                onRunScheduledBackupChannel={handleRunScheduledBackupChannel}
                 onCreateBackup={handleCreateBackup}
                 onDeleteBackup={(backupId) =>
                   setBackups((prev) => prev.filter((b) => b.id !== backupId))
@@ -1746,7 +2153,10 @@ export default function App() {
                   setStatusBanner({ tone: 'info', text: summaryText });
                 }}
                 apps={apps}
-                onToggleAppRevoke={handleToggleAppRevoke}
+                scanningApps={scanningApps}
+                onSetAppTrustPolicy={handleSetAppTrustPolicy}
+                onOpenAndroidAppSettings={(pkg) => void handleOpenAndroidAppSettings(pkg)}
+                onScanInstalledApps={() => void scanNativeContactsApps(true)}
               />
             )}
           </>
@@ -1771,10 +2181,23 @@ export default function App() {
         }}
       />
 
-      {/* Mobile Bottom Navigation Bar — 5 Tabs (Contacts, Secure Vault, Favorites, Call Log, DialPad) */}
+      {/* Floating Green Circular Dialer Button (Screenshot 4 Style) */}
+      {showDialerFab && (
+        <button
+          type="button"
+          onClick={() => switchTab('dialer')}
+          aria-label="فتح لوحة المفاتيح"
+          title="لوحة المفاتيح"
+          className="md:hidden fixed bottom-[70px] left-1/2 -translate-x-1/2 z-30 w-14 h-14 rounded-full bg-emerald-600 hover:bg-emerald-500 active:scale-95 text-white shadow-xl shadow-emerald-600/35 flex items-center justify-center transition-transform cursor-pointer"
+        >
+          <Grip className="w-6 h-6" />
+        </button>
+      )}
+
+      {/* Mobile Bottom Navigation Bar — 4 Crisp Tabs (Contacts, Secure Vault, Favorites, Call Log) */}
       <nav
         aria-label="التنقل على الجوال"
-        className="md:hidden fixed bottom-0 left-0 right-0 z-30 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border-t border-slate-200 dark:border-slate-800 h-14 grid grid-cols-5 items-center"
+        className="md:hidden fixed bottom-0 left-0 right-0 z-30 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border-t border-slate-200 dark:border-slate-800 h-14 grid grid-cols-4 items-center"
       >
         <button
           type="button"
@@ -1826,19 +2249,6 @@ export default function App() {
         >
           <Clock className="w-5 h-5" />
           <span>المكالمات</span>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => switchTab('dialer')}
-          className={`min-h-[44px] flex flex-col items-center justify-center gap-0.5 text-[10px] font-medium cursor-pointer ${
-            activeTab === 'dialer' && !selectedContact
-              ? 'text-[#0070F3] dark:text-blue-400 font-bold'
-              : 'text-slate-500 dark:text-slate-400'
-          }`}
-        >
-          <Grip className="w-5 h-5" />
-          <span>الأرقام</span>
         </button>
       </nav>
     </div>

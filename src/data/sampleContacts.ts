@@ -484,6 +484,7 @@ export const INITIAL_APPS_AUDIT: AppPermissionAudit[] = [
     riskLevel: 'high',
     lastAccessed: 'منذ 14 دقيقة',
     revoked: false,
+    trustStatus: 'unreviewed',
     note: 'تطبيق تنظيف يملك صلاحية تعديل وحذف جهات الاتصال مع اتصال بالإنترنت دون مبرر وظيفي.',
   },
   {
@@ -493,6 +494,7 @@ export const INITIAL_APPS_AUDIT: AppPermissionAudit[] = [
     riskLevel: 'high',
     lastAccessed: 'منذ ساعتين',
     revoked: false,
+    trustStatus: 'unreviewed',
     note: 'صلاحية قراءة قائمة الأسماء والأرقام كاملة ورفعها لخوادم خارجية.',
   },
   {
@@ -502,16 +504,18 @@ export const INITIAL_APPS_AUDIT: AppPermissionAudit[] = [
     riskLevel: 'low',
     lastAccessed: 'منذ 5 دقائق',
     revoked: false,
-    note: 'تطبيق مراسلة موثوق يعتمد على مزامنة جهات الاتصال.',
+    trustStatus: 'trusted',
+    note: 'تطبيق مراسلة موثوق ومسموح له بالوصول إلى جهات الاتصال للمحادثات والمكالمات.',
   },
   {
     packageId: 'com.social.callerid.free',
     appName: 'كاشف الأرقام المجاني (CallerID Free)',
-    permissions: ['READ_CONTACTS', 'INTERNET', 'BOOT_COMPLETED'],
+    permissions: ['READ_CONTACTS', 'WRITE_CONTACTS', 'INTERNET', 'BOOT_COMPLETED'],
     riskLevel: 'high',
     lastAccessed: 'منذ 38 دقيقة',
     revoked: false,
-    note: 'يعمل في الخلفية عند الإقلاع ويجمع دليل الأسماء لبناء قاعدة بيانات عامة.',
+    trustStatus: 'unreviewed',
+    note: 'يعمل في الخلفية عند الإقلاع ويملك صلاحية القراءة والتعديل مع اتصال بالإنترنت.',
   },
   {
     packageId: 'com.google.android.dialer',
@@ -520,7 +524,8 @@ export const INITIAL_APPS_AUDIT: AppPermissionAudit[] = [
     riskLevel: 'low',
     lastAccessed: 'الآن',
     revoked: false,
-    note: 'تطبيق نظام أساسي لإجراء المكالمات.',
+    trustStatus: 'trusted',
+    note: 'تطبيق نظام أساسي لإجراء المكالمات وإدارة سجل الهاتف.',
   },
 ];
 
